@@ -338,7 +338,7 @@ def main(argv=None):
     commands.add_parser("forget", help="remove the iPhone set up on this charger")
     saving = commands.add_parser("passcode", help="save the iPhone passcode so your AI can unlock the phone")
     saving.add_argument("--forget", action="store_true", help="remove the saved passcode")
-    updating = commands.add_parser("update", help="install the newest signed AirTap release, once one is published")
+    updating = commands.add_parser("update", help="install the newest signed AirTap release")
     updating.add_argument("--force", action="store_true", help="install it even if it is already installed")
     args = parser.parse_args(argv)
     require_root()

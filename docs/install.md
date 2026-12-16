@@ -66,6 +66,8 @@ This keeps pairing and the private links. Use `sudo ./install.sh --rebuild-usb` 
 
 For a [signed universal card](../firmware/README.md#update-an-existing-pi), use the three matching firmware files. AirTap Connect handles its own updates.
 
+None of these update Raspberry Pi OS. Keep it patched with `sudo apt-get update && sudo apt-get upgrade`. See [operating system updates](../firmware/README.md#operating-system-updates) for the official image.
+
 ## Set up a different iPhone
 
 Run `sudo airtap forget` or use **Forget this iPhone** on the private page. This removes the saved passcode, learned unlock method, pairing, USB trust and calibration. On the old iPhone, open **Settings › Bluetooth**, tap the information button next to this charger and choose **Forget This Device**. If anyone else had the link, rotate it before pairing another phone.

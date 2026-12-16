@@ -25,6 +25,8 @@ For Claude Code, Codex and Gemini CLI, use the two copy buttons on the Pi setup 
 1. **Copy command.** Paste it into Terminal on your computer and press Enter. Keep `$url` exactly as written.
 2. **Copy link.** When Terminal prompts for the private MCP address, paste the link and press Enter again. The paste is hidden. Use the full `/mcp/` link from the button.
 
+Build 201 shows an earlier page. **Copy link** sits above the app tabs and the command's button says **Copy**. Do the same two steps. Its command does not check the link before saving it, so paste the full `/mcp/` link.
+
 The link stays out of the typed command and shell history. It can still appear briefly in process arguments and persist in the client’s settings. Use a trusted computer, avoid shared clipboards and never commit a client configuration containing your link. Prefer the client’s private settings where available.
 
 ## Codex

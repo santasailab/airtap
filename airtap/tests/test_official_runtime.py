@@ -9,6 +9,25 @@ from firmware.export import export
 
 
 class OfficialRuntime(unittest.TestCase):
+    def page_version(self, manifest=None):
+        """What the exported setup page calls itself, with this signed manifest beside the package."""
+        with tempfile.TemporaryDirectory() as folder:
+            export(Path(folder))
+            if manifest is not None:
+                (Path(folder) / 'manifest.json').write_text(manifest)
+            code = 'from device.supercharger_device import setup_page; print(setup_page.VERSION)'
+            return subprocess.run([sys.executable, '-B', '-c', code], cwd=folder, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+    def test_setup_page_names_the_signed_build(self):
+        # A signed image has no VERSION file: the release folder holds the package and its manifest.
+        self.assertEqual(self.page_version('{"release":"pi-abc","sequence":201}'), 'build 201')
+
+    def test_setup_page_loads_without_a_usable_manifest(self):
+        for manifest in (None, 'not json', '[]', '{"release":"pi-abc"}', '{"sequence":"<b>"}', '{"sequence":true}'):
+            with self.subTest(manifest=manifest):
+                self.assertEqual(self.page_version(manifest), 'dev')
+
     def test_both_paths_import_and_only_one_can_be_selected(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder)

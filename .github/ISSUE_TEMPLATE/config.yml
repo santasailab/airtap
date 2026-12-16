@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/santasailab/airtap/blob/main/SECURITY.md
+    about: Email aman@santasailab.com privately. Keep reports out of public issues.
+  - name: Question or idea
+    url: https://github.com/santasailab/airtap/discussions
+    about: Ask how to do something, or propose a feature, in Discussions.

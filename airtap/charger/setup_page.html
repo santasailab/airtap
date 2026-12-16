@@ -1,0 +1,653 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f5faff">
+<title>AirTap · Local setup</title>
+<style id="setup-styles">
+  :root {
+    --navy: #0c233e; --blue: #0a4083; --muted: #405f82; --line: #d7e5f3; --soft: #edf6ff;
+    --mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; color: var(--navy); background: #f5faff; font: 15px/1.55 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  main { width: min(100% - 44px, 880px); margin: auto; padding-bottom: 38px; }
+  header, .brand, .row, .secret-row, .card-head, .term-head, .url, .tabs, .switch, .command, .waiting, footer, footer nav {
+    display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  header { max-width: 1140px; margin: auto; padding: 20px 28px; }
+  header, .waiting, .card-head, .term-head, footer { justify-content: space-between; }
+  .brand { font-size: 18px; font-weight: 650; letter-spacing: -.65px; }
+  .brand img { border-radius: 7px; }
+  .tag, .label, .chip, .device {
+    display: inline-flex; align-items: center; gap: 7px; color: var(--blue); padding: 4px 11px;
+    font-weight: 550; font-size: 13px; background: var(--soft); border: 1px solid #cadff6; border-radius: 30px;
+  }
+  .tag { padding: 1px 8px; font-size: 12px; letter-spacing: 0; }
+  .chip { background: white; }
+  .led { display: inline-block; width: 7px; height: 7px; background: #94a8bd; border-radius: 50%; }
+  .on { background: #168152; }
+  .warn { background: #b87500; }
+  .bad { background: #c33838; }
+  .intro { text-align: center; margin: 18px auto 26px; }
+  .device svg { width: 16px; height: 16px; }
+  h1, h2, h3, p, ol, pre { margin: 0; }
+  h1 { margin: 10px auto; font-size: clamp(29px, 4vw, 38px); letter-spacing: -.045em; line-height: 1.16; }
+  h2, .step-title { font-size: 20px; line-height: 1.35; letter-spacing: -.03em; font-weight: 650; }
+  h3 { font-size: 17px; letter-spacing: -.02em; }
+  p, .step-desc, footer, .hint, .label, .waiting, small { color: var(--muted); }
+  h2 + p, h3 + p, .step-desc, p + p { margin-top: 5px; }
+  #lede { max-width: 550px; margin: auto; text-wrap: pretty; font-size: 16px; }
+  a { color: var(--blue); text-underline-offset: .2em; }
+  .readout, .options { display: grid; gap: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .readout { border-radius: 20px; border: 1px solid #cadef5; padding: 17px 0; background: linear-gradient(115deg,#e4f2ff,#f1f8ff); }
+  .readout div { display: grid; justify-items: center; gap: 2px; color: var(--muted); font-size: 13px; }
+  .readout div + div { border-left: 1px solid #cedff1; }
+  .readout b { display: inline-flex; gap: 8px; align-items: center; font-weight: 600; font-size: 15px; color: var(--navy); text-align: center; }
+  .readout b span::first-letter { text-transform: uppercase; }
+  .card { background: white; border: 1px solid var(--line); border-radius: 24px; margin-top: 18px; padding: 28px;
+          box-shadow: 0 12px 36px #10355806, 0 2px 4px #16396103; }
+  .row, .secret-row, .hint, .waiting, .command, details { margin-top: 14px; }
+  button, input, textarea { font: inherit; }
+  button {
+    cursor: pointer; padding: 9px 17px; color: var(--blue); background: white; border: 1px solid #bfd3e9;
+    border-radius: 32px; font-size: 14px; font-weight: 600; line-height: 1.4; box-shadow: 0 2px 3px #133f7010;
+  }
+  button:hover { background: var(--soft); }
+  button:disabled { opacity: .6; cursor: wait; }
+  button.primary, .switch button[aria-pressed=true] { color: white; background: var(--blue); border-color: var(--blue); }
+  button.primary:hover, .switch button[aria-pressed=true]:hover { background: #062f68; }
+  button.ghost, button.danger, .tabs button, .switch button { background: transparent; border-color: transparent; box-shadow: none; }
+  .ghost:hover, .tabs button:hover { text-decoration: underline; }
+  :focus-visible { outline: 3px solid #2986ed; outline-offset: 3px; }
+  #steps, .guide { list-style: none; padding: 0; counter-reset: item; }
+  #steps li, .guide li { position: relative; padding: 23px 0 23px 46px; counter-increment: item; }
+  li + li { border-top: 1px solid var(--line); }
+  #steps li:last-child, .guide li:last-child { padding-bottom: 0; }
+  .num, .guide li::before {
+    position: absolute; inset: 21px auto auto 0; display: grid; place-items: center; border-radius: 50%;
+    color: white; background: var(--blue); width: 30px; height: 30px; font-size: 14px; font-weight: 600;
+  }
+  .guide li::before { content: counter(item); }
+  #steps li:not(.active,.done) .num { background: var(--soft); color: var(--muted); }
+  .done .num { background: #e0f5eb; color: #106540; }
+  .work { margin-top: 14px; padding: 18px; border-radius: 16px; background: #f2f8ff; }
+  .work p { color: var(--navy); }
+  kbd, p code { border-radius: 5px; color: var(--blue); background: #e5f0fd; padding: 2px 5px; font-size: .94em; }
+  kbd { font-family: inherit; font-weight: 600; }
+  i { color: var(--muted); font-style: normal; }
+  .path i { margin-inline: .35em; }
+  .waiting, .step-desc, .hint { font-size: 14px; }
+  .waiting { font-variant-numeric: tabular-nums; }
+  .scan { position: relative; overflow: hidden; background: #d3e6fa; height: 4px; border-radius: 4px; margin: 8px 0 12px; }
+  .scan::after { content: ""; display: block; width: 35%; background: #1867bf; height: 100%; }
+  @media (prefers-reduced-motion: no-preference) {
+    .scan::after { animation: slide 1.6s ease-in-out infinite alternate; }
+    @keyframes slide { to { transform: translateX(186%); } }
+  }
+  .notice, .alert, .banner { margin-block: 16px; background: #fff7e6; border: 1px solid #f1dfb9; border-radius: 14px; padding: 14px 17px; }
+  .notice, .notice p { color: #714816; font-size: 14px; }
+  .notice strong, .alert b { display: block; margin-bottom: 4px; }
+  .alert, .banner, .error, .danger { color: #992d2d; }
+  .alert, .banner { background: #fff1ef; border-color: #ffcfc5; }
+  .switch { width: fit-content; margin: 0 auto 24px; border-radius: 32px; background: #edf3fa; padding: 4px; gap: 1px; }
+  .options { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 18px; }
+  .options button { border-radius: 15px; text-align: left; padding: 15px 18px; }
+  .options strong { font-size: 16px; }
+  .options span { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); font-weight: 400; }
+  .options [aria-pressed=true] { background: var(--soft); border-color: var(--blue); box-shadow: inset 0 0 0 1px var(--blue); }
+  .url, .command { border-radius: 14px; border: 1px solid var(--line); background: #f5f9fe; padding: 12px 14px; }
+  .url { margin-top: 15px; }
+  code, pre { font: 13px/1.65 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+  .url code, .command pre, input { flex: 1 1 200px; min-width: 0; }
+  .url code { color: var(--blue); }
+  .command { align-items: start; }
+  .command button, .term button, .url button, .tabs button { padding: 7px 14px; }
+  .tabs { margin: 20px 0 12px; gap: 3px; }
+  .tabs button[aria-pressed=true] { background: var(--soft); color: var(--blue); }
+  .term { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
+  .term-head { background: #f4f9fe; padding: 8px 14px; border-bottom: 1px solid var(--line); }
+  .file { font: 13px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  .term pre { padding: 17px; }
+  .s { color: #124f94; }
+  .k, .p { color: #11704c; }
+  summary { font-weight: 600; color: var(--blue); cursor: pointer; }
+  details[open] > summary { margin-bottom: 10px; }
+  input, textarea { max-width: 100%; padding: 10px 13px; border: 1px solid #afc6df; border-radius: 12px; font-size: 16px; color: var(--navy); }
+  label { font-weight: 550; display: block; margin-top: 14px; }
+  form .row { margin-top: 6px; }
+  #remote-link p, .error { margin-top: 9px; }
+  dialog { width: min(90vw, 500px); border: 1px solid var(--line); border-radius: 20px; padding: 22px; }
+  dialog textarea { margin: 12px 0; width: 100%; }
+  .msg-ok { color: #166c46; }
+  .msg-bad { color: #992d2d; }
+  #pc-msg:empty { display: none; }
+  footer { color: var(--muted); font-size: 13px; margin-top: 24px; gap: 8px; }
+  footer a { text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+  footer nav { gap: 18px; }
+  footer button { padding: 0; font-size: inherit; }
+  @media (max-width: 620px) {
+    main { width: calc(100% - 26px); }
+    header { padding: 16px; }
+    .intro { margin: 12px 4px 19px; }
+    .card { padding: 18px 15px; border-radius: 19px; }
+    h2, .step-title { font-size: 18px; }
+    #lede { font-size: 15px; }
+    .readout { gap: 0; padding: 13px 0; }
+    .readout b, .readout div { font-size: 12px; gap: 4px; }
+    #steps li, .guide li { padding-left: 35px; }
+    .num, .guide li::before { width: 25px; height: 25px; inset-block-start: 22px; }
+    .work, .guide .command, .guide #build-link, .guide #remote-link { margin-left: -35px; }
+    .work { padding: 15px; }
+    .options { grid-template-columns: 1fr; gap: 8px; }
+    .options button { padding: 11px 14px; }
+    .switch { width: 100%; flex-wrap: nowrap; }
+    .switch button { flex: 1; padding: 10px 3px; font-size: 13px; }
+    .tabs button { font-size: 13px; padding: 8px; }
+    .url code, .command pre { flex-basis: 100%; }
+    .command button, .url button { margin-left: auto; }
+    .url .ghost { margin-left: 0; }
+    .waiting { font-size: 13px; }
+    footer { padding-inline: 5px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img id="setup-logo" width="29" height="29" alt="" src="data:image/png;base64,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">AirTap <span class="tag">Local</span></div>
+  <span class="chip" role="status"><span class="led" id="status-led"></span><span id="status-text">Connecting</span></span>
+</header>
+<main>
+  <div class="intro">
+    <div class="device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg><span id="pi-name">Raspberry Pi</span></div>
+    <h1 id="title">Set up your iPhone</h1>
+    <p id="lede">Connect your iPhone to your Pi for local control.</p>
+  </div>
+  <div class="readout" aria-label="iPhone connection">
+    <div>USB<b><span class="led" id="usb-led"></span><span id="usb">–</span></b></div>
+    <div>Bluetooth<b><span class="led" id="bt-led"></span><span id="bt">–</span></b></div>
+    <div>Screen<b><span class="led" id="screen-led"></span><span id="screen">–</span></b></div>
+  </div>
+
+  <div id="offline" class="banner" role="status" hidden></div>
+
+  <section class="card" id="setup" hidden>
+    <div class="card-head"><h2>Phone setup</h2><span class="label" id="step-count">Step 1 of 3</span></div>
+    <ol class="steps" id="steps">
+      <li data-step="1"><span class="num">01</span><div><div class="step-title">Plug in and trust</div>
+        <div class="step-desc">USB carries the screen. The iPhone asks once whether to trust the Pi.</div><div class="slot"></div></div></li>
+      <li data-step="2"><span class="num">02</span><div><div class="step-title">Pair over Bluetooth</div>
+        <div class="step-desc">The Pi becomes the iPhone's keyboard and pointer.</div><div class="slot"></div></div></li>
+      <li data-step="3"><span class="num">03</span><div><div class="step-title">Calibrate the pointer</div>
+        <div class="step-desc">With AssistiveTouch on, the Pi measures where its pointer lands.</div><div class="slot"></div></div></li>
+    </ol>
+  </section>
+
+  <section class="card" id="ready" hidden>
+    <div class="switch" role="group" aria-label="How will you connect?">
+      <button id="local-option" aria-pressed="true">Local network</button>
+      <button id="remote-option" aria-pressed="false">Remote access</button>
+    </div>
+    <div id="remote" hidden>
+      <h2>Connect from outside your network</h2>
+      <p>ChatGPT on the web, Claude.ai and other cloud clients need a public HTTPS address. For a computer on your home network, choose Local network instead.</p>
+      <div class="options" role="group" aria-label="Tunnel provider">
+        <button id="tailscale" aria-pressed="true"><strong>Tailscale Funnel</strong><span>For regular use · Sign-in required</span></button>
+        <button id="cloudflare" aria-pressed="false"><strong>Cloudflare</strong><span>Temporary link · No account</span></button>
+      </div>
+      <div class="notice"><strong>Before you start</strong>
+        <p>Starting a tunnel makes this Pi’s setup and MCP service reachable from the internet. Anyone with the full link can control your phone. Only share it with an AI app you trust.</p>
+        <p id="provider-note"></p>
+      </div>
+      <ol class="guide">
+        <li><h3>Open a terminal on the Pi</h3>
+          <p>Use a keyboard and monitor. If you enabled SSH, run <code>ssh your-user@airtap.local</code> on your computer. Replace <code>your-user</code> with your Pi username.</p></li>
+        <li><h3 id="install-title"></h3>
+          <p id="install-note"></p>
+          <div class="command"><pre id="install-command"></pre><button data-copy="install-command">Copy</button></div></li>
+        <li><h3>Start the tunnel</h3>
+          <p id="start-note"></p>
+          <div class="command"><pre id="start-command"></pre><button data-copy="start-command">Copy</button></div>
+          <details><summary>How to stop sharing</summary>
+            <p id="stop-note"></p>
+            <div class="command" id="stop-box"><pre id="stop-command"></pre><button data-copy="stop-command">Copy</button></div>
+          </details></li>
+        <li><h3>Build your private MCP link</h3>
+          <p>Only paste the HTTPS address printed by your own Pi. Leave out the secret. Your browser builds the link without testing the address.</p>
+          <form id="build-link">
+            <label for="host">Tunnel address</label>
+            <div class="row"><input id="host" type="text" inputmode="url" autocapitalize="off" spellcheck="false" autocomplete="off" maxlength="260">
+              <button class="primary" type="submit">Build link</button></div>
+          </form>
+          <p class="error" role="alert" id="remote-error" hidden></p>
+          <div id="remote-link" hidden>
+            <div class="url"><code id="remote-url"></code><button data-copy="remote-url" class="primary">Copy remote link</button></div>
+            <p>Add the copied URL as a custom connector in your AI app. The link includes your access key. Keep it private.</p>
+          </div></li>
+      </ol>
+    </div>
+    <div id="local">
+      <h2>Use an app on this network</h2>
+      <p>Copy the settings for your app or use the MCP address directly. Anyone with this link on your network can control your iPhone. Keep it out of chat, screenshots and shared files.</p>
+      <div class="url">
+        <code id="url"></code>
+        <button class="ghost" id="reveal" aria-pressed="false">Show</button>
+        <button class="primary" id="copy-url">Copy link</button>
+      </div>
+      <div class="tabs" role="group" aria-label="AI app">
+        <button data-tab="code" aria-pressed="true">Claude Code</button>
+        <button data-tab="codex" aria-pressed="false">Codex</button>
+        <button data-tab="desktop" aria-pressed="false">Claude Desktop</button>
+        <button data-tab="cursor" aria-pressed="false">Cursor</button>
+        <button data-tab="gemini" aria-pressed="false">Gemini CLI</button>
+        <button data-tab="vscode" aria-pressed="false">VS Code</button>
+        <button data-tab="other" aria-pressed="false">Other MCP</button>
+      </div>
+      <div class="term">
+        <div class="term-head"><span class="file" id="file"></span><button id="copy-snippet">Copy</button></div>
+        <pre id="snippet"></pre>
+      </div>
+      <p class="hint" id="tab-hint"></p>
+    </div>
+  </section>
+
+  <section class="card" id="passcode" hidden>
+    <div class="card-head">
+      <h2>iPhone passcode</h2>
+      <span class="chip"><span class="led" id="pc-led"></span><span id="pc-state">Not saved</span></span>
+    </div>
+    <p>Optional. Let the Pi unlock your phone when your AI needs it. The passcode stays on this Pi.</p>
+    <form class="secret-row" id="pc-form">
+      <input id="pc-input" type="password" autocomplete="off" spellcheck="false" maxlength="32" placeholder="••••••" aria-label="iPhone passcode">
+      <button class="primary" type="submit" id="pc-save">Save</button>
+      <button class="ghost" type="button" id="pc-forget" hidden>Forget</button>
+    </form>
+    <p class="hint" id="pc-msg" role="status"></p>
+    <p class="hint">This page uses unencrypted HTTP. On a shared network, use <code>sudo airtap passcode</code> over SSH.</p>
+  </section>
+  <footer>
+    <span>AirTap <span id="version">dev</span> · Local control</span>
+    <nav>
+      <a href="https://github.com/santasailab/airtap/blob/main/docs/troubleshooting.md" target="_blank" rel="noreferrer">Troubleshooting</a>
+      <a href="https://github.com/santasailab/airtap" target="_blank" rel="noreferrer">Source</a>
+      <button class="danger" id="forget" hidden>Forget this iPhone</button>
+    </nav>
+  </footer>
+</main>
+<script>
+"use strict";
+const secret = location.pathname.split("/")[2] || "";
+const base = "/setup/" + secret;
+const mcpUrl = location.origin + "/mcp/" + secret;
+const $ = (id) => document.getElementById(id);
+let state = null, sending = false, timer = null, drawn = "", startedAt = 0, startedStep = 0, revealed = false, tab = "code";
+
+const USB = { connected: ["connected", "on"], disconnected: ["unplugged", "bad"], untrusted: ["not trusted", "warn"], changed: ["other iPhone", "warn"] };
+const BT = { pairing: ["pairing", "warn"], connected: ["paired", "on"], disconnected: ["not connected", "bad"] };
+const SCREEN = { fresh: ["live", "on"], paused: ["idle", "on"], unanswered: ["no picture", "bad"] };
+
+function el(tag, attrs, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "onclick") node.addEventListener("click", value); else node.setAttribute(key, value);
+  }
+  node.append(...children);
+  return node;
+}
+const path = (...parts) => el("span", { class: "path" }, ...parts.flatMap((part, i) => i ? [el("i", {}, "›"), el("kbd", {}, part)] : [el("kbd", {}, part)]));
+const button = (text, step, kind) => { const b = el("button", { class: kind || "", onclick: () => send(step) }, text); b.disabled = sending; return b; };
+const clock = (s) => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+const waiting = (text, limit) => [
+  el("div", { class: "waiting" }, el("span", {}, text), el("span", {}, el("span", { id: "elapsed", class: "t" }, "00:00"), limit ? " / " + limit : "")),
+  el("div", { class: "scan" })];
+
+function readout(id, table, value) {
+  const [label, tone] = table[value] || ["–", ""];
+  $(id).textContent = label;
+  $(id + "-led").className = "led " + tone;
+}
+
+function currentStep(s) {
+  const job = s.job, running = job && job.running;
+  // The Pi saves calibration before it restarts the server and releases the screen.
+  if (running && job.step === "calibrate") return 3;
+  if (s.phone && s.phone.setupComplete === true) return "done";
+  if (running && job.step === "connect") return s.pairing ? 2 : 1;
+  // The USB step stores the binding before the iPhone takes the keyboard.
+  if (job && job.step === "connect" && job.error) {
+    return job.error.startsWith("bluetooth_") || (s.bound && job.error === "cancelled") ? 2 : 1;
+  }
+  if (s.bound && s.phone?.bluetooth === "disconnected") return 2;
+  return s.bound ? 3 : 1;
+}
+
+function render() {
+  const s = state, job = s.job, running = !!(job && job.running), step = currentStep(s), phone = s.phone || {};
+  readout("usb", USB, phone.usb);
+  readout("bt", BT, s.pairing && phone.bluetooth !== "connected" ? "pairing" : phone.bluetooth);
+  readout("screen", SCREEN, phone.screen);
+  $("version").textContent = s.version || "dev";
+  $("pi-name").textContent = s.bluetoothName || "Raspberry Pi";
+  const [statusText, statusLed] = step === "done" ? ["Setup complete", "on"] : running ? ["Setting up", "on"]
+    : step === 2 ? ["Pairing needed", "warn"] : step === 3 ? ["Calibration needed", "warn"] : ["New setup", ""];
+  $("status-text").textContent = statusText;
+  $("status-led").className = "led " + statusLed;
+  $("title").textContent = step === "done" ? "Connect your AI" : "Set up your iPhone";
+  $("lede").textContent = step === "done"
+    ? "Connect an app on your network or set up remote access for a cloud app."
+    : "Your Pi uses USB to see the screen and Bluetooth to move the pointer. Keep your iPhone nearby and unlocked.";
+  if (step !== "done" && !$("ready").hidden) chooseNetwork(false);
+  $("setup").hidden = step === "done";
+  $("ready").hidden = step !== "done";
+  $("forget").hidden = !(s.bound || step === "done") || running;
+  renderPasscode(s, step === "done");
+  if (step === "done") { showConnect(); return; }
+
+  const failed = job && !job.running && job.error ? job : null;
+  // Draw the steps again only when what they say changes, so a poll never swaps a button out from under a click
+  // or takes keyboard focus away.
+  const key = JSON.stringify([step, running, s.pairing, sending, s.bluetoothName, failed && failed.message]);
+  if (key === drawn) return;
+  drawn = key;
+  if (!running) startedAt = 0; else if (!startedAt || startedStep !== step) { startedAt = Date.now(); startedStep = step; }
+  $("step-count").textContent = "Step " + step + " of 3";
+  for (const li of $("steps").children) {
+    const n = Number(li.dataset.step);
+    li.className = n < step ? "done" : n === step ? "active" : "";
+    li.querySelector(".num").textContent = n < step ? "✓" : String(n);
+    li.querySelector(".slot").replaceChildren();
+  }
+  const work = el("div", { class: "work", "aria-live": "polite" });
+  if (failed && failed.message) {
+    work.append(el("div", { class: "alert" }, el("b", {}, failed.error === "cancelled" ? "stopped" : "Try this step again"), failed.message));
+  }
+  const name = s.bluetoothName || "the charger";
+  if (step === 1 && running) {
+    work.append(el("p", {}, "Plug the iPhone in, unlock it, and tap ", el("kbd", {}, "Trust"), " when it asks."),
+                ...waiting("waiting for the iPhone", "01:00"), el("div", { class: "row" }, button("Stop", "cancel")));
+  } else if (step === 1) {
+    work.append(el("p", {}, "Plug your iPhone into one of the Pi's USB ports with a data cable and unlock it."),
+                el("div", { class: "row" }, button(failed ? "Try again" : "Start setup", "connect", "primary")));
+  } else if (step === 2 && running) {
+    work.append(el("p", {}, "On your iPhone, open ", path("Settings", "Bluetooth"), ". Under Other Devices, tap ",
+                   el("kbd", {}, name), " and choose Pair if asked. Keep Settings open until step 3."),
+                ...waiting("Waiting for the keyboard", "03:00"),
+                el("details", {}, el("summary", {}, "Can’t find or connect to " + name + "?"),
+                   el("p", {}, "If it’s missing, turn Bluetooth off and back on in Settings. If it says Not Connected, wait a few seconds and tap ",
+                      el("strong", {}, name), " again. Leave the USB cable connected.")),
+                el("div", { class: "row" }, button("Stop", "cancel")));
+  } else if (step === 2) {
+    work.append(el("p", {}, "Keep your iPhone plugged in and open ", path("Settings", "Bluetooth"),
+                   ". Start pairing again and tap ", el("kbd", {}, name), "."),
+                el("div", { class: "row" }, button(failed ? "Try again" : "Pair again", "connect", "primary")));
+  } else if (step === 3 && running) {
+    work.append(el("p", {}, "Keep your iPhone still. Its clock may show 9:41 while the Pi reads the screen over USB."), ...waiting("calibrating", "~01:00"),
+                el("p", { class: "step-desc" }, "The page may lose the Pi for a few seconds at the end while it restarts its server."));
+  } else {
+    work.append(el("p", {}, "Turn on ", path("Settings", "Accessibility", "Touch", "AssistiveTouch"),
+                       ". Go to the Home Screen and leave the iPhone unlocked and still for about a minute."),
+                el("div", { class: "row" }, button(failed ? "Try again" : "Calibrate", "calibrate", "primary"), button("Start over", "connect", "ghost")));
+  }
+  $("steps").children[step - 1].querySelector(".slot").append(work);
+  tick();
+}
+
+function tick() {
+  const elapsed = $("elapsed");
+  if (elapsed && startedAt) elapsed.textContent = clock(Math.floor((Date.now() - startedAt) / 1000));
+}
+setInterval(tick, 1000);
+
+function terminal(command, hint) {
+  // Prompt separately so the private URL is never part of a command saved in shell history.
+  const prompt = `bash -c 'IFS= read -rsp "Paste your private MCP address: " url && printf "\\n" && ${command} "$url"'`;
+  return { file: "Terminal · Bash",
+    hint: "Run the command on your Mac or Linux computer. At the hidden prompt, copy the MCP address above, paste it and press Enter. " + hint,
+    text: () => [el("span", { class: "p" }, "$ "), prompt],
+    copy: () => prompt };
+}
+
+const SNIPPETS = {
+  code: terminal("claude mcp add --transport http airtap", "Then ask Claude Code to call airtap_status to check the connection."),
+  codex: terminal("codex mcp add airtap-local --url",
+    "Run this on your computer, then open a new Codex session and check /mcp. In the desktop app, you can also add the link in Settings › MCP servers › Add server using Streamable HTTP."),
+  gemini: terminal("gemini mcp add --scope user --transport http airtap-local",
+    "Run this on your computer and restart Gemini CLI. The link stays in your user settings, outside your project."),
+  vscode: { file: "mcp.json", hint: "In the Command Palette, run MCP: Open User Configuration. Merge the entry into servers and start airtap-local.",
+            json: u => ({ servers: { "airtap-local": { type: "http", url: u } } }) },
+  desktop: { file: "claude_desktop_config.json", hint: "Settings › Developer › Edit Config, then restart Claude Desktop. npx needs Node.js.",
+             json: (u) => ({ mcpServers: { airtap: { command: "npx", args: ["-y", "mcp-remote", u, "--allow-http"] } } }) },
+  cursor: { file: "~/.cursor/mcp.json", hint: "Restart Cursor after saving.", json: (u) => ({ mcpServers: { airtap: { url: u } } }) },
+  other: { file: "Streamable HTTP", hint: "Any client that supports MCP's Streamable HTTP transport can use the address as it is.",
+           text: (u) => [el("span", { class: "k" }, "url  "), el("span", { class: "s" }, u)], copy: (u) => u },
+};
+
+const masked = url => url.slice(0, -secret.length) + "•".repeat(12);
+const shown = url => revealed ? url : masked(url);
+
+function highlight(json) {
+  // Keys green, strings blue: split on quoted strings and colour each by whether a colon follows it.
+  const parts = json.split(/("(?:[^"\\]|\\.)*")/g);
+  return parts.map((part, i) => part.startsWith('"') ? el("span", { class: /^\s*:/.test(parts[i + 1] || "") ? "k" : "s" }, part) : part);
+}
+
+function showConnect() {
+  $("url").textContent = shown(mcpUrl);
+  $("reveal").textContent = revealed ? "Hide" : "Show";
+  $("reveal").setAttribute("aria-pressed", String(revealed));
+  for (const t of document.querySelectorAll(".tabs button")) t.setAttribute("aria-pressed", String(t.dataset.tab === tab));
+  const snippet = SNIPPETS[tab];
+  $("file").textContent = snippet.file;
+  $("tab-hint").textContent = snippet.hint;
+  $("snippet").replaceChildren(...(snippet.json ? highlight(JSON.stringify(snippet.json(shown(mcpUrl)), null, 2)) : snippet.text(shown(mcpUrl))));
+}
+
+async function copyText(text, buttonEl) {
+  let copied = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); copied = true; }
+  } catch (error) { /* plain http on the network: fall back below */ }
+  if (!copied) {
+    const area = el("textarea", { style: "position:fixed;opacity:0;top:0;left:0" });
+    area.value = text;
+    document.body.append(area);
+    area.select();
+    try { copied = document.execCommand("copy"); } catch (error) { copied = false; }
+    area.remove();
+  }
+  if (!copied) {
+    const field = el("textarea", { readonly: "", "aria-label": "Copy manually, then close", rows: 3 });
+    field.value = text;
+    const dialog = el("dialog", {}, el("p", {}, "Copy this text, then close this window."), field,
+                      el("button", { onclick: () => dialog.close() }, "Close"));
+    dialog.addEventListener("close", () => dialog.remove());
+    document.body.append(dialog);
+    dialog.showModal();
+    field.select();
+    return;
+  }
+  buttonEl.dataset.label ||= buttonEl.textContent;
+  buttonEl.textContent = "Copied ✓";
+  clearTimeout(buttonEl.resetLabel);
+  buttonEl.resetLabel = setTimeout(() => { buttonEl.textContent = buttonEl.dataset.label; }, 1600);
+}
+
+const providers = {
+  tailscale: {
+    example: "https://your-pi.your-network.ts.net",
+    host: /^https:\/\/([a-z0-9-]+)\.([a-z0-9-]+)\.ts\.net\/?$/i,
+    note: "Tailscale relays encrypted traffic to your Pi. Funnel is public, even if you use Tailscale privately elsewhere.",
+    install: "Sign in to Tailscale",
+    installNote: "If Tailscale is missing, this runs its official installer. Follow the sign-in link in the terminal.",
+    prepare: "if ! command -v tailscale >/dev/null; then\n  curl -fsSL https://tailscale.com/install.sh | sh\nfi\nsudo systemctl start tailscaled && sudo tailscale up",
+    start: "sudo tailscale funnel --bg 8790",
+    startNote: "Approve Funnel if asked. Copy the https:// address ending in .ts.net. The tunnel runs in the background.",
+    stop: "sudo tailscale funnel --bg 8790 off",
+    stopNote: "On the Pi, turn off this Funnel. Your local connection stays available."
+  },
+  cloudflare: {
+    example: "https://your-tunnel.trycloudflare.com",
+    host: /^https:\/\/([a-z0-9-]+)\.trycloudflare\.com\/?$/i,
+    note: "Use Quick Tunnels for testing. Cloudflare decrypts traffic including screenshots. Restarting the tunnel changes its address.",
+    install: "Install cloudflared",
+    installNote: "Skip this if cloudflared is installed. These commands add Cloudflare’s signed package repository to Raspberry Pi OS.",
+    prepare: "sudo mkdir -p /usr/share/keyrings &&\nsudo curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg -o /usr/share/keyrings/cloudflare-main.gpg &&\necho 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' | sudo tee /etc/apt/sources.list.d/cloudflared.list &&\nsudo apt-get update && sudo apt-get install cloudflared",
+    start: "cloudflared tunnel --url http://127.0.0.1:8790",
+    startNote: "Keep the terminal open. Copy the address ending in .trycloudflare.com.",
+    stop: "",
+    stopNote: "Press Control + C in the terminal running cloudflared. The temporary link stops working."
+  }
+};
+let provider = providers.tailscale;
+let remoteUrl = "";
+
+function clearLink() {
+  remoteUrl = "";
+  $("remote-link").hidden = true;
+  $("remote-url").textContent = "";
+  $("remote-error").hidden = true;
+}
+
+function chooseProvider(key) {
+  provider = providers[key];
+  clearLink();
+  $("host").value = "";
+  $("host").placeholder = provider.example;
+  for (const name of Object.keys(providers)) $(name).setAttribute("aria-pressed", String(key === name));
+  $("provider-note").textContent = provider.note;
+  $("install-title").textContent = provider.install;
+  $("install-note").textContent = provider.installNote;
+  $("install-command").textContent = provider.prepare;
+  $("start-note").textContent = provider.startNote;
+  $("start-command").textContent = provider.start;
+  $("stop-note").textContent = provider.stopNote;
+  $("stop-box").hidden = !provider.stop;
+  $("stop-command").textContent = provider.stop;
+}
+
+function chooseNetwork(remote) {
+  $("local").hidden = remote;
+  $("remote").hidden = !remote;
+  $("local-option").setAttribute("aria-pressed", String(!remote));
+  $("remote-option").setAttribute("aria-pressed", String(remote));
+  revealed = false;
+  showConnect();
+  if (!remote) chooseProvider("tailscale");
+}
+
+$("local-option").onclick = () => chooseNetwork(false);
+$("remote-option").onclick = () => chooseNetwork(true);
+for (const key of Object.keys(providers)) $(key).onclick = () => chooseProvider(key);
+chooseProvider("tailscale");
+$("host").addEventListener("input", clearLink);
+$("build-link").addEventListener("submit", event => {
+  event.preventDefault();
+  clearLink();
+  const value = $("host").value.trim();
+  const match = provider.host.exec(value);
+  if (!match || match.slice(1).some(label => label.length > 63 || label.startsWith("-") || label.endsWith("-"))) {
+    $("remote-error").textContent = "Use the full HTTPS address from your Pi, like " + provider.example + ". Leave out paths and keys.";
+    $("remote-error").hidden = false;
+    return;
+  }
+  remoteUrl = new URL(value).origin + "/mcp/" + secret;
+  $("remote-url").textContent = masked(remoteUrl);
+  $("remote-link").hidden = false;
+});
+for (const button of document.querySelectorAll("[data-copy]")) {
+  const target = $(button.dataset.copy);
+  button.onclick = () => copyText(target.id === "remote-url" ? remoteUrl : target.textContent, button);
+}
+
+async function poll() {
+  clearTimeout(timer);
+  try {
+    const response = await fetch(base + "/state", { cache: "no-store" });
+    if (!response.ok) throw new Error((await response.json()).error || response.status);
+    state = await response.json();
+    $("offline").hidden = true;
+    render();
+  } catch (error) {
+    $("offline").hidden = false;
+    $("offline").textContent = "Can’t reach the Pi (" + error.message + "). retrying…";
+    $("status-text").textContent = "offline";
+    $("status-led").className = "led bad pulse";
+  }
+  timer = setTimeout(poll, state && state.job && state.job.running ? 1000 : 2500);
+}
+
+async function send(step) {
+  if (step === "forget" && !confirm("Forget this iPhone? Its saved passcode, pairing, trust and calibration are removed from the Pi. " +
+      "Then on the iPhone, open Settings › Bluetooth, tap (i) next to the charger and tap Forget This Device.")) return;
+  sending = true;
+  drawn = "";
+  if (state) render();
+  try {
+    const response = await fetch(base + "/step", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ step }) });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || response.status);
+    state = Object.assign(body, { version: state && state.version });
+    $("offline").hidden = true;
+  } catch (error) {
+    $("offline").hidden = false;
+    $("offline").textContent = "The Pi couldn’t start that step (" + error.message + ").";
+  } finally {
+    sending = false;
+    drawn = "";
+    if (state) render();
+    poll();
+  }
+}
+
+function renderPasscode(s, done) {
+  $("passcode").hidden = !done;
+  const saved = !!s.passcodeSaved;
+  $("pc-state").textContent = saved ? "Saved" : "Not saved";
+  $("pc-led").className = "led " + (saved ? "on" : "warn");
+  $("pc-forget").hidden = !saved;
+  $("pc-save").textContent = saved ? "Replace" : "Save";
+}
+
+async function passcodeRequest(body) {
+  const message = $("pc-msg");
+  try {
+    const response = await fetch(base + "/passcode", { method: "POST", headers: { "Content-Type": "application/json" },
+                                                       body: JSON.stringify(body) });
+    const answer = await response.json();
+    if (!response.ok) throw new Error(answer.error || response.status);
+    message.className = "hint msg-ok";
+    message.textContent = answer.status === "forgotten" ? "Forgotten. Your AI can no longer unlock the phone by itself."
+      : "Saved and sealed on this Pi. If the phone is locked, your AI can now unlock it.";
+    if (state) { state.passcodeSaved = answer.passcodeSaved; renderPasscode(state, true); }
+  } catch (error) {
+    message.className = "hint msg-bad";
+    message.textContent = error.message;
+  }
+}
+
+$("pc-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const field = $("pc-input"), value = field.value;
+  field.value = "";
+  if (value) passcodeRequest({ passcode: value });
+});
+$("pc-forget").addEventListener("click", () => {
+  if (confirm("Forget the saved passcode? Your AI will have to ask you to unlock the phone.")) passcodeRequest({ forget: true });
+});
+$("reveal").addEventListener("click", () => { revealed = !revealed; showConnect(); });
+$("copy-url").addEventListener("click", (event) => copyText(mcpUrl, event.currentTarget));
+$("copy-snippet").addEventListener("click", (event) => {
+  const snippet = SNIPPETS[tab];
+  copyText(snippet.json ? JSON.stringify(snippet.json(mcpUrl), null, 2) : snippet.copy(mcpUrl), event.currentTarget);
+});
+for (const t of document.querySelectorAll(".tabs button")) t.addEventListener("click", () => { tab = t.dataset.tab; showConnect(); });
+$("forget").addEventListener("click", () => send("forget"));
+poll();
+</script>
+</body>
+</html>

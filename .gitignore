@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+.data/
+.ruff_cache/
+# Local device state, credentials and build outputs stay outside the public source.
+.env
+.env.*
+!.env.example
+*.key
+*.p12
+*.p8
+*.pem
+!firmware/trusted-public.pem
+private-mcp-secret
+passcode.json
+unlock-key
+unlock-recipe.json
+unit.json
+*.img
+*.img.xz
+*.tar.gz
+*.rpi-imager-manifest
+node_modules/
+dist/

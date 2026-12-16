@@ -1,0 +1,26 @@
+[Unit]
+Description=AirTap MCP server: the phone tools for your AI
+After=network-online.target airtap-setup.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=airtap
+Group=airtap
+Environment=PYTHONDONTWRITEBYTECODE=1
+WorkingDirectory=/opt/airtap/current
+EnvironmentFile=/etc/airtap/device.env
+EnvironmentFile=/etc/airtap/hardware.env
+Environment=AIRTAP_STATE_DIR=/var/lib/airtap
+StateDirectory=airtap
+StateDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/lib/airtap/launch.py mcp
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

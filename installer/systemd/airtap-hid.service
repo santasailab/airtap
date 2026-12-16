@@ -1,0 +1,20 @@
+[Unit]
+Description=AirTap Bluetooth keyboard and pointer
+After=bluetooth.service
+Requires=bluetooth.service
+
+[Service]
+Type=simple
+User=root
+Group=airtap
+WorkingDirectory=/opt/airtap/current
+EnvironmentFile=/etc/airtap/hardware.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/local/lib/airtap/launch.py hid
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+[Unit]
+Description=AirTap phone screen capture
+After=usbmuxd.service
+Wants=usbmuxd.service
+
+[Service]
+Type=simple
+User=airtap
+Group=airtap
+WorkingDirectory=/opt/airtap/current
+EnvironmentFile=/etc/airtap/hardware.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/python3 /usr/local/lib/airtap/launch.py mirror
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+UMask=0007
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f5faff">
+<title>Set up AirTap</title>
+<!-- setup styles -->
+<style>
+  main { max-width: 790px; padding-top: clamp(16px, 7vh, 78px); }
+  main:has(.back) { padding-top: 12px; }
+  header .device { background: white; }
+  .intro { margin: 0 auto 30px; }
+  .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .choices a {
+    display: flex; flex-direction: column; margin: 0; text-decoration: none; color: var(--navy);
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .choices a:hover, .choices a:focus-visible { border-color: #7ba7d9; box-shadow: 0 8px 24px #1035580f; }
+  .icon {
+    display: grid; place-items: center; background: var(--soft); color: var(--blue);
+    border-radius: 15px; width: 50px; height: 50px; margin-bottom: 20px;
+  }
+  .icon svg { width: 26px; height: 26px; }
+  .choices p { margin: 8px 0 24px; }
+  .go { margin-top: auto; color: var(--blue); font-size: 14px; font-weight: 600; }
+  .go::after { content: " →"; }
+  .note { text-align: center; margin: 23px auto 0; max-width: 525px; font-size: 14px; text-wrap: pretty; }
+  .panel { max-width: 590px; margin: auto; }
+  .panel h1 { font-size: clamp(26px, 4vw, 32px); margin: 0; }
+  .panel .card { margin: 0; }
+  .back { display: inline-block; font-size: 14px; text-decoration: none; margin-bottom: 14px; }
+  .back:hover { text-decoration: underline; }
+  .guide li { padding-block: 18px; }
+  .guide li::before { top: 15px; }
+  form { margin-top: 22px; }
+  input { width: 100%; margin-top: 7px; font: 22px/1.4 var(--mono); letter-spacing: .24em; text-transform: uppercase; }
+  .primary {
+    display: block; margin-top: 20px; padding: 12px 16px; border-radius: 28px; text-align: center;
+    color: white; text-decoration: none; font-size: 15px; font-weight: 600; width: 100%; background: var(--blue);
+  }
+  .primary:hover { background: #062f68; }
+  .hint { margin-top: 10px; }
+  .banner { margin: 18px 0 0; font-size: 14px; }
+  @media (max-width: 620px) {
+    main { padding-top: 16px; }
+    .intro { margin-bottom: 20px; }
+    .choices { grid-template-columns: 1fr; gap: 12px; }
+    .choices a { display: grid; grid-template-columns: auto 1fr; column-gap: 12px; }
+    .choices p, .go { grid-column: 2; }
+    .choices p { margin: 4px 0 12px; font-size: 14px; }
+    .icon { grid-row: span 3; width: 38px; height: 38px; border-radius: 12px; }
+    .icon svg { width: 21px; height: 21px; }
+    .note { margin: 18px 6px 0; font-size: 13px; }
+    .guide li { padding-top: 15px; font-size: 14px; }
+    .guide li::before { top: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><img width="29" height="29" alt="" src="{{logo}}">AirTap <span class="tag">Setup</span></div>
+  <span class="device"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></svg>Raspberry Pi</span>
+</header>
+<main><!-- content --></main>
+</body>
+</html>

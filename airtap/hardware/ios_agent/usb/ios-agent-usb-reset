@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""Root-owned helper that re-arms USB video on the configured iPhone."""
+
+import errno
+import fcntl
+import os
+from pathlib import Path
+import shlex
+import struct
+import subprocess
+import sys
+import time
+
+
+CONFIG = Path("/etc/airtap/hardware.env")
+USBMUXD_SOCKET = Path("/var/run/usbmuxd")
+USBDEVFS_CONTROL = 0xC0185500  # _IOWR('U', 0, struct usbdevfs_ctrltransfer), 64-bit Linux
+USBDEVFS_RESET = 0x5514  # _IO('U', 20), hardware USB port reset (SE0)
+# Apple vendor control transfer (DisableQTConfig in qvh): tears down the hidden Valeria config.
+QT_DISABLE_CONTROL = struct.pack("=BBHHHI4xQ", 0x40, 0x52, 0, 0, 0, 1000, 0)
+VBUS_PIN = "42"  # Raspberry Pi 5 USB_VBUS_EN: the one 5 V enable for all four USB-A ports
+POWER_OFF_SECONDS = 2.0  # how long the phone goes without USB power; tune in testing
+
+
+def configured_phone(config=CONFIG, usb_root=Path("/sys/bus/usb/devices")):
+    stat = config.stat()
+    if stat.st_uid != 0 or stat.st_mode & 0o022:
+        raise RuntimeError("Hardware config must be root-owned and not writable by group or others")
+    values = {}
+    for line in config.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, raw = line.split("=", 1)
+        if key not in ("AIRTAP_PHONE_SERIAL", "AIRTAP_STOP_FILE"):
+            continue
+        parts = shlex.split(raw, comments=True)
+        if len(parts) != 1:
+            raise RuntimeError("Invalid hardware configuration value")
+        values[key] = parts[0]
+    expected = values.get("AIRTAP_PHONE_SERIAL", "").replace("-", "").upper()
+    if not expected or not expected.isalnum():
+        raise RuntimeError("Configure the expected iPhone USB serial before resetting capture")
+    if Path(values.get("AIRTAP_STOP_FILE", "/var/lib/airtap-hardware/STOP")).exists():
+        raise RuntimeError("Hardware is stopped")
+    phones = []
+    for device in usb_root.iterdir():
+        try:
+            if ((device / "idVendor").read_text().strip() == "05ac"
+                    and (device / "idProduct").read_text().strip().startswith("12")):
+                serial = (device / "serial").read_text().strip().replace("-", "").upper()
+                phones.append((device, serial))
+        except FileNotFoundError:
+            continue
+    if len(phones) != 1 or phones[0][1] != expected.upper():
+        raise RuntimeError("Exactly the configured iPhone must be attached before resetting capture")
+    return phones[0][0]
+
+
+def attachment(device):
+    return (device / "busnum").read_text(), (device / "devnum").read_text()
+
+
+def check_attachment(device, identity):
+    current = configured_phone()
+    if current != device or attachment(current) != identity:
+        raise RuntimeError("The iPhone attachment changed")
+
+
+def video_configuration(device):
+    configuration = int((device / "bConfigurationValue").read_text().strip() or 0)
+    if configuration <= 4:
+        return None
+    for interface in device.glob(f"{device.name}:*"):
+        if ((interface / "bInterfaceClass").read_text().strip() == "ff"
+                and (interface / "bInterfaceSubClass").read_text().strip() == "2a"):
+            return configuration
+    return None
+
+
+def device_node(device):
+    bus = int((device / "busnum").read_text().strip())
+    address = int((device / "devnum").read_text().strip())
+    return f"/dev/bus/usb/{bus:03d}/{address:03d}"
+
+
+def send_qt_disable(device):
+    """Best-effort Apple QuickTime disable request (0x40, 0x52, 0, 0)."""
+    try:
+        node = device_node(device)
+        descriptor = os.open(node, os.O_RDWR)
+    except OSError:
+        return
+    try:
+        fcntl.ioctl(descriptor, USBDEVFS_CONTROL, bytearray(QT_DISABLE_CONTROL))
+    except OSError:
+        pass
+    finally:
+        os.close(descriptor)
+
+
+def wait_for_phone(seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            return configured_phone()
+        except RuntimeError:
+            time.sleep(0.25)
+    return None
+
+
+def stop_usbmuxd():
+    """Stop usbmuxd before tearing down or resetting USB; force-kill it if it is wedged."""
+    try:
+        subprocess.run(["systemctl", "stop", "usbmuxd.service"], check=True, timeout=6)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["systemctl", "kill", "--signal=SIGKILL", "usbmuxd.service"], check=False, timeout=5)
+        subprocess.run(["systemctl", "stop", "usbmuxd.service"], check=True, timeout=5)
+
+
+def start_usbmuxd():
+    """Clear any failed/start-limit state, start usbmuxd, and wait briefly for its socket."""
+    try:
+        subprocess.run(["systemctl", "reset-failed", "usbmuxd.service"], check=False, timeout=5)
+    except subprocess.TimeoutExpired:
+        pass  # still attempt to start it if systemd was busy clearing the failed state
+    subprocess.run(["systemctl", "start", "usbmuxd.service"], check=True, timeout=15)
+    deadline = time.monotonic() + 5
+    while not USBMUXD_SOCKET.exists() and time.monotonic() < deadline:
+        time.sleep(0.2)
+
+
+def reselect_video(device, identity, configuration):
+    """Re-arm video on this attachment and let the running usbmuxd discover it again."""
+    check_attachment(device, identity)
+    value = device / "bConfigurationValue"
+    try:
+        value.write_text("4\n")
+        time.sleep(1)
+    finally:
+        check_attachment(device, identity)
+        value.write_text(f"{configuration}\n")
+    subprocess.run(
+        ["systemctl", "kill", "--kill-whom=main", "--signal=SIGUSR2", "usbmuxd.service"],
+        check=True, timeout=5)
+
+
+def deactivate_video(device, identity):
+    """Tear down QuickTime/Valeria (0x40, 0x52, 0, 0) with usbmuxd stopped so it cannot flip
+    bConfigurationValue back to config 5 before DisableQTConfig takes effect."""
+    check_attachment(device, identity)
+    try:
+        stop_usbmuxd()
+        check_attachment(device, identity)
+        send_qt_disable(device)
+        time.sleep(0.5)
+        re_enumerated = False
+        try:
+            check_attachment(device, identity)
+        except RuntimeError:
+            re_enumerated = True
+        try:
+            if not re_enumerated and video_configuration(device) is not None:
+                (device / "bConfigurationValue").write_text("4\n")
+                time.sleep(0.5)
+                try:
+                    check_attachment(device, identity)
+                except RuntimeError:
+                    re_enumerated = True
+                if not re_enumerated:
+                    send_qt_disable(device)
+                    time.sleep(0.5)
+        except OSError:
+            pass
+        wait_for_phone(5.0)
+    finally:
+        start_usbmuxd()
+
+
+def reset_usb_bus(device, identity):
+    """Stop usbmuxd before issuing DisableQTConfig and USBDEVFS_RESET so active libusb transfers
+    in usbmuxd cannot deadlock during the port reset, then start a clean usbmuxd."""
+    check_attachment(device, identity)
+    try:
+        stop_usbmuxd()
+        check_attachment(device, identity)
+        send_qt_disable(device)
+        time.sleep(0.5)
+        try:
+            check_attachment(device, identity)
+        except RuntimeError:
+            wait_for_phone(5.0)
+            return
+        try:
+            descriptor = os.open(device_node(device), os.O_WRONLY)
+            try:
+                fcntl.ioctl(descriptor, USBDEVFS_RESET, 0)
+            finally:
+                os.close(descriptor)
+        except OSError as error:
+            # A reset that changes the phone's descriptors (five configurations back to four) makes the kernel
+            # re-enumerate it under a new address and answer ENODEV; the node can also be gone by the time it is
+            # opened. Either way the reset happened. Raising here skipped the settle and the wait below and started
+            # usbmuxd while the phone was still attaching.
+            if error.errno not in (errno.ENODEV, errno.ENOENT):
+                raise
+        time.sleep(1.0)
+        wait_for_phone(5.0)
+    finally:
+        start_usbmuxd()
+
+
+def power_cycle_usb(device, identity):
+    """Take USB power (VBUS) from the phone for a moment and give it back, as an unplug does. After a replug the phone
+    could stop answering the capture handshake until the cable was pulled; a bus reset leaves VBUS up and did not bring
+    it back. In testing, switching the phone's hub port off only dropped the data link and the phone kept charging;
+    driving USB_VBUS_EN low took its power. That pin powers every USB-A port, so nothing but the phone may be on USB."""
+    check_attachment(device, identity)
+    pin = subprocess.run(["pinctrl", "get", VBUS_PIN], check=True, timeout=5, capture_output=True, text=True).stdout
+    if "USB_VBUS_EN" not in pin or pin.split()[1:2] != ["a2"]:
+        raise RuntimeError(f"GPIO{VBUS_PIN} is not USB power in its usual state: {pin.strip()}")
+    if any(other != device and (other / "idVendor").exists() and (other / "idVendor").read_text().strip() != "1d6b"
+           for other in device.parent.iterdir()):
+        raise RuntimeError("Something besides the iPhone is on USB, and cutting USB power would cut it too")
+    try:
+        stop_usbmuxd()
+        check_attachment(device, identity)
+        try:
+            subprocess.run(["pinctrl", "set", VBUS_PIN, "op", "dl"], check=True, timeout=5)
+            time.sleep(POWER_OFF_SECONDS)
+        finally:
+            # Back to the USB controller's own control, as the Pi boots it.
+            subprocess.run(["pinctrl", "set", VBUS_PIN, "a2", "pd"], check=True, timeout=5)
+        wait_for_phone(8.0)
+    finally:
+        start_usbmuxd()
+
+
+def restart_usbmuxd():
+    """Recover a wedged usbmuxd while the configured iPhone is physically on USB."""
+    try:
+        stop_usbmuxd()
+    finally:
+        start_usbmuxd()
+
+
+def main():
+    if os.geteuid() != 0:
+        raise RuntimeError("USB reset helper requires root")
+    args = sys.argv[1:]
+    if args not in ([], ["--reselect-video"], ["--deactivate-video"], ["--reset-bus"], ["--power-cycle-usb"],
+                    ["--restart-usbmuxd"]):
+        raise RuntimeError("USB reset helper accepts only --reselect-video, --deactivate-video, --reset-bus, "
+                           "--power-cycle-usb, or --restart-usbmuxd")
+    device = configured_phone()
+    identity = attachment(device)
+    if args == ["--restart-usbmuxd"]:
+        restart_usbmuxd()
+        return
+    if args == ["--deactivate-video"]:
+        deactivate_video(device, identity)
+        return
+    if args == ["--reset-bus"]:
+        reset_usb_bus(device, identity)
+        return
+    if args == ["--power-cycle-usb"]:
+        power_cycle_usb(device, identity)
+        return
+    configuration = video_configuration(device)
+    if configuration is not None:
+        reselect_video(device, identity, configuration)
+        return
+    if args:
+        # The phone can re-enumerate between the supervisor's check and this call.
+        return
+    try:
+        stop_usbmuxd()
+        check_attachment(device, identity)
+        if int((device / "bNumConfigurations").read_text().strip()) >= 5:
+            (device / "bConfigurationValue").write_text("4\n")
+        time.sleep(0.5)
+    finally:
+        start_usbmuxd()
+    time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

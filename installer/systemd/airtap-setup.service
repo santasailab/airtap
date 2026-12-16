@@ -1,0 +1,33 @@
+[Unit]
+Description=AirTap phone preparation (root side, local socket only)
+After=bluetooth.service
+Requires=bluetooth.service
+ConditionPathExists=/etc/airtap/setup.json
+ConditionPathExists=/etc/airtap/hardware-prepared.json
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory=/opt/airtap/current
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/airtap/hardware.env
+ExecStart=/usr/bin/python3 /usr/local/lib/airtap/launch.py setup
+StateDirectory=airtap-setup
+StateDirectoryMode=0700
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+# Keep the root launcher able to drop the calibration child to airtap.
+AmbientCapabilities=CAP_SETUID CAP_SETGID
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/etc/airtap
+RestrictAddressFamilies=AF_UNIX AF_BLUETOOTH AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+# Test and lint tools. The device's own dependencies are in airtap/hardware/requirements.txt.
+mcp==2.3.0
+ruff==0.17.7

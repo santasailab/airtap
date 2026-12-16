@@ -1,0 +1,81 @@
+name: Bug report
+description: Something on the charger does not work as the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove secret links, tokens, phone content, device IDs and network names. Report security issues privately to aman@santasailab.com.
+  - type: dropdown
+    id: installation
+    attributes:
+      label: How did you set up AirTap?
+      options:
+        - AirTap Connect in the iPhone app
+        - Universal image with local control
+        - Earlier local image
+        - From source with install.sh
+        - Still setting up or unsure
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AirTap or iPhone app version
+      description: If you only have the app, give its version. On a signed card use `sudo readlink /opt/supercharger/current`. For older local or source installs use `readlink /opt/airtap/current`. If unsure, enter unknown.
+      placeholder: /opt/airtap/releases/airtap-2026.12.0-1a2b3c4
+    validations:
+      required: true
+  - type: dropdown
+    id: step
+    attributes:
+      label: Where it happened
+      options:
+        - First boot or app setup
+        - Firmware update
+        - install.sh
+        - airtap setup, step 1 (USB and Trust)
+        - airtap setup, step 2 (Bluetooth pairing)
+        - airtap setup, step 3 (calibration)
+        - Using it from an AI app
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: phone
+    attributes:
+      label: iPhone model and iOS version
+      placeholder: iPhone 16 Pro, iOS 27.2
+    validations:
+      required: true
+  - type: dropdown
+    id: board
+    attributes:
+      label: Raspberry Pi
+      options:
+        - Raspberry Pi 5
+        - Other (say which below)
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: AI app
+      description: Which app you connected, if the problem is in use.
+      placeholder: Claude Code 2.1, Claude Desktop with mcp-remote, Cursor, ...
+  - type: textarea
+    id: status
+    attributes:
+      label: Local mode only — redacted output of `sudo airtap status`
+      render: text
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Only include redacted lines around the problem. See docs/troubleshooting.md for the service names on your installation. Skip this if you only have the app.
+      render: text

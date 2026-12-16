@@ -1,0 +1,15 @@
+[Unit]
+Description=AirTap first boot: this charger's own ID and setup key, and its Bluetooth and USB
+# The ready-made image has neither file, so every Pi makes its own here. A charger that already has both skips this.
+ConditionPathExists=|!/etc/airtap/setup.json
+ConditionPathExists=|!/etc/airtap/hardware-prepared.json
+After=bluetooth.service
+Before=airtap-setup.service airtap.service airtap-hid.service airtap-mirror.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/airtap/install.sh --first-boot
+
+[Install]
+WantedBy=multi-user.target

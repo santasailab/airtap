@@ -1,0 +1,5 @@
+# Runtime dependencies copied from the reviewed Pi environment. Python 3.11+ required.
+dbus-fast==5.2.0
+pillow==13.0.0
+numpy==2.5.4
+cryptography==50.0.2

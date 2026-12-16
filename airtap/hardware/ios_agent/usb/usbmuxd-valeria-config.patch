@@ -1,0 +1,40 @@
+Select the iPhone's USB configuration that carries screen capture, for AirTap. Applied to Debian's usbmuxd source.
+Offered under usbmuxd's own licence (GPL-2.0-only OR GPL-3.0-only), like the file it changes.
+
+--- a/src/usb.c	2026-11-11 11:20:26.638825937 -0800
++++ b/src/usb.c	2026-11-11 11:20:26.639716933 -0800
+@@ -397,6 +397,34 @@
+ 	if (desired_config > 4) {
+ 		desired_config = 4;
+ 	}
++	/* ios-agent patch: when QuickTime screen capture is enabled, the device exposes a config that
++	 * carries both the usbmux interface and the "Valeria" (ff/2a) capture interface. Select it, so a
++	 * capture tool (qvh) can claim the Valeria interface without having to change the configuration
++	 * (which the kernel refuses while we hold the mux interface). */
++	{
++		int ci;
++		for (ci = devdesc.bNumConfigurations - 1; ci >= 0; ci--) {
++			struct libusb_config_descriptor *c = NULL;
++			int has_mux = 0, has_valeria = 0, k;
++			if (libusb_get_config_descriptor(dev, ci, &c) != 0 || !c)
++				continue;
++			for (k = 0; k < c->bNumInterfaces; k++) {
++				const struct libusb_interface_descriptor *d = &c->interface[k].altsetting[0];
++				if (d->bInterfaceClass == INTERFACE_CLASS && d->bInterfaceSubClass == INTERFACE_SUBCLASS &&
++				    d->bInterfaceProtocol == INTERFACE_PROTOCOL)
++					has_mux = 1;
++				if (d->bInterfaceClass == 0xff && d->bInterfaceSubClass == 0x2a)
++					has_valeria = 1;
++			}
++			if (has_mux && has_valeria) {
++				desired_config = c->bConfigurationValue;
++				usbmuxd_log(LL_NOTICE, "Device %d-%d has a mux+Valeria config; using configuration %d", bus, address, desired_config);
++				libusb_free_config_descriptor(c);
++				break;
++			}
++			libusb_free_config_descriptor(c);
++		}
++	}
+ 	int current_config = 0;
+ 	if((res = libusb_get_configuration(handle, &current_config)) != 0) {
+ 		usbmuxd_log(LL_WARNING, "Could not get configuration for device %d-%d: %s", bus, address, libusb_error_name(res));

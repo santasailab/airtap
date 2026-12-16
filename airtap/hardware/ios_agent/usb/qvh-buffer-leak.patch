@@ -1,0 +1,946 @@
+qvh fixes for AirTap, applied to qvh d81396e2e7758d98c2a594853b64f98b54a8a871.
+Offered under quicktime_video_hack's own licence (MIT), like the files they change.
+1. Release each video buffer after use (the original buffer leak fix).
+2. Bounded video hand-off: the USB reader never waits, a 12-sample queue feeds GStreamer,
+   and a decoder that falls behind drops to the next keyframe instead of building a backlog.
+3. Keep the same iPhone target while its QuickTime USB configuration comes up.
+4. Close the USB video session when systemd stops the capture service.
+5. QVH_PARK=1 keeps one session open without video: SIGUSR1 starts video and audio, SIGUSR2 stops them.
+   The iPhone keeps its side of a closed session, and a new one on the same configuration gets no PING.
+   Presentation times keep rising across the streams of one session, so videorate passes the second one.
+6. Bound USB bulk OUT writes (1 s timeout), cancel the bulk IN ReadStream before Close(), and skip
+   CloseSession when no packet arrived or the reader already ended, so SIGINT exits cleanly and runs
+   DisableQTConfig instead of hanging until SIGKILL.
+7. Post the opening USB read without raw CLEAR_FEATURE requests. Those reset the phone's data
+   toggles while Linux can retain the old ones, losing the opening PING (issue #901).
+These live in this one file because chargers accept updates only with file names their
+installed release already knows (see test_release_assets_are_ones_installed_chargers_accept).
+
+diff --git a/main.go b/main.go
+index bc22e68..bc75b5e 100644
+--- a/main.go
++++ b/main.go
+@@ -8,6 +8,7 @@ import (
+ 	"os"
+ 	"os/signal"
+ 	"strings"
++	"syscall"
+ 	"time"
+ 
+ 	"github.com/danielpaulus/go-ios/ios"
+@@ -198,7 +199,9 @@ func findDevice(udid string) (screencapture.IosDevice, error) {
+ 
+ func printVersion() {
+ 	versionMap := map[string]interface{}{
+-		"version": version,
++		"version":        version,
++		"usbReopenRetry": true,
++		"parkedSession":  true,
+ 	}
+ 	printJSON(versionMap)
+ }
+@@ -393,6 +396,19 @@ func startWithConsumer(consumer screencapture.CmSampleBufConsumer, device screen
+ 	waitForSigInt(stopSignal)
+ 
+ 	mp := screencapture.NewMessageProcessor(&adapter, stopSignal, consumer, audioOnly)
++	if screencapture.ParkSession {
++		streams := make(chan os.Signal, 4)
++		signal.Notify(streams, syscall.SIGUSR1, syscall.SIGUSR2)
++		go func() {
++			for s := range streams {
++				if s == syscall.SIGUSR1 {
++					mp.StartStreams()
++				} else {
++					mp.StopStreams()
++				}
++			}
++		}()
++	}
+ 
+ 	err = adapter.StartReading(device, &mp, stopSignal)
+ 	consumer.Stop()
+@@ -435,12 +451,14 @@ func startWithConsumerDump(consumer screencapture.CmSampleBufConsumer, device sc
+ 
+ func waitForSigInt(stopSignalChannel chan interface{}) {
+ 	c := make(chan os.Signal, 1)
+-	signal.Notify(c, os.Interrupt)
++	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+ 	go func() {
+ 		for sig := range c {
+ 			log.Debugf("Signal received: %s", sig)
+-			var stopSignal interface{}
+-			stopSignalChannel <- stopSignal
++			select {
++			case stopSignalChannel <- nil:
++			default:
++			}
+ 		}
+ 	}()
+ }
+diff --git a/screencapture/activator.go b/screencapture/activator.go
+index deab84b..6be2b71 100644
+--- a/screencapture/activator.go
++++ b/screencapture/activator.go
+@@ -17,40 +17,42 @@ func EnableQTConfig(device IosDevice) (IosDevice, error) {
+ 	ctx := gousb.NewContext()
+ 	usbDevice, err := OpenDevice(ctx, device)
+ 	if err != nil {
++		ctx.Close()
+ 		return IosDevice{}, err
+ 	}
+-	if isValidIosDeviceWithActiveQTConfig(usbDevice.Desc) {
++	current := device
++	current.UsbMuxConfigIndex, current.QTConfigIndex = findConfigurations(usbDevice.Desc)
++	if !current.IsActivated() {
++		sendQTConfigControlRequest(usbDevice)
++	}
++	usbDevice.Close()
++	if err := ctx.Close(); err != nil {
++		log.Warn("failed closing context", err)
++	}
++	if current.IsActivated() {
+ 		log.Debugf("Skipping %s because it already has an active QT config", usbSerial)
+-		return device, nil
++		return current, nil
+ 	}
+ 
+-	sendQTConfigControlRequest(usbDevice)
+-
+-	var i int
+-	for {
+-		log.Debugf("Checking for active QT config for %s", usbSerial)
+-
+-		err = ctx.Close()
+-		if err != nil {
+-			log.Warn("failed closing context", err)
+-		}
++	// Re-enumeration can briefly make the phone disappear. Keep the original
++	// device identity for all attempts and use only a descriptor with QT enabled.
++	for attempt := 0; attempt < 10; attempt++ {
+ 		time.Sleep(500 * time.Millisecond)
+-		log.Debug("Reopening Context")
+-		ctx = gousb.NewContext()
+-		device, err = device.ReOpen(ctx)
++		ctx := gousb.NewContext()
++		reopened, err := device.ReOpen(ctx)
++		if closeErr := ctx.Close(); closeErr != nil {
++			log.Warn("failed closing context", closeErr)
++		}
+ 		if err != nil {
+-			log.Debugf("device not found:%s", err)
++			log.Debugf("device not ready: %s", err)
+ 			continue
+ 		}
+-		i++
+-		if i > 10 {
+-			log.Debug("Failed activating config")
+-			return IosDevice{}, fmt.Errorf("could not activate Quicktime Config for %s", usbSerial)
++		if reopened.IsActivated() {
++			log.Debugf("QTConfig for %s activated", usbSerial)
++			return reopened, nil
+ 		}
+-		break
+ 	}
+-	log.Debugf("QTConfig for %s activated", usbSerial)
+-	return device, err
++	return IosDevice{}, fmt.Errorf("could not activate QuickTime configuration for %s", usbSerial)
+ }
+ 
+ func DisableQTConfig(device IosDevice) (IosDevice, error) {
+diff --git a/screencapture/discovery.go b/screencapture/discovery.go
+index 89dacc5..194f7ae 100644
+--- a/screencapture/discovery.go
++++ b/screencapture/discovery.go
+@@ -58,6 +58,7 @@ func (d IosDevice) ReOpen(ctx *gousb.Context) (IosDevice, error) {
+ 	}
+ 	idev, err := mapToIosDevice([]*gousb.Device{dev})
+ 	if err != nil {
++		dev.Close()
+ 		return IosDevice{}, err
+ 	}
+ 	return idev[0], nil
+diff --git a/screencapture/gstadapter/gst_adapter.go b/screencapture/gstadapter/gst_adapter.go
+index 88c71c6..9223c45 100644
+--- a/screencapture/gstadapter/gst_adapter.go
++++ b/screencapture/gstadapter/gst_adapter.go
+@@ -5,6 +5,9 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"runtime"
++	"strconv"
++	"time"
++	"unsafe"
+ 
+ 	"github.com/danielpaulus/gst"
+ 	"github.com/danielpaulus/quicktime_video_hack/screencapture/coremedia"
+@@ -18,6 +21,21 @@ type GstAdapter struct {
+ 	audioAppSrc      *gst.AppSrc
+ 	pipeline         *gst.Pipeline
+ 	firstAudioSample bool
++	video            *videoGate // bounded hand-off to the video appsrc (custom pipelines only)
++}
++
++// Bounds for the custom-pipeline video path, overridable for diagnosis. 12 samples is 0.2 s at 60 fps.
++var (
++	videoQueueSamples  = envInt("QVH_VIDEO_QUEUE", 12)
++	videoAppsrcBuffers = envInt("QVH_APPSRC_BUFFERS", 8)
++	videoKeyframeWait  = time.Duration(envInt("QVH_KEYFRAME_WAIT_MS", 3000)) * time.Millisecond
++)
++
++func envInt(name string, fallback int) int {
++	if v, err := strconv.Atoi(os.Getenv(name)); err == nil && v > 0 {
++		return v
++	}
++	return fallback
+ }
+ 
+ const audioAppSrcTargetElementName = "audio_target"
+@@ -90,6 +108,10 @@ func NewWithCustomPipeline(pipelineString string) (*GstAdapter, error) {
+ 
+ 	videoAppSrc := gst.NewAppSrc("my-video-src")
+ 	videoAppSrc.SetProperty("is-live", true)
++	// Bounded: the pusher goroutine waits here instead of GStreamer queueing without limit.
++	videoAppSrc.SetProperty("block", true)
++	videoAppSrc.SetProperty("max-bytes", uint64(0))
++	videoAppSrc.SetProperty("max-buffers", uint64(videoAppsrcBuffers))
+ 
+ 	audioAppSrc := gst.NewAppSrc("my-audio-src")
+ 	audioAppSrc.SetProperty("is-live", true)
+@@ -104,7 +126,19 @@ func NewWithCustomPipeline(pipelineString string) (*GstAdapter, error) {
+ 	//runGlibMainLoop()
+ 
+ 	log.Info("Gstreamer is running!")
+-	gsta := GstAdapter{videoAppSrc: videoAppSrc, audioAppSrc: audioAppSrc, firstAudioSample: true, pipeline: pipeline}
++	video := newVideoGate(videoQueueSamples, videoKeyframeWait)
++	gsta := GstAdapter{videoAppSrc: videoAppSrc, audioAppSrc: audioAppSrc, firstAudioSample: true, pipeline: pipeline, video: video}
++	go func() {
++		var pts monotonicPTS
++		for sample := range video.queue {
++			at := pts.next(sample.pts)
++			for _, nalu := range sample.nalus {
++				gsta.pushNalu(nalu, at)
++			}
++		}
++	}()
++	log.Infof("video gate: queue %d samples, appsrc %d buffers, keyframe wait %s",
++		videoQueueSamples, videoAppsrcBuffers, videoKeyframeWait)
+ 
+ 	return &gsta, nil
+ }
+@@ -234,6 +268,9 @@ func (gsta *GstAdapter) Consume(buf coremedia.CMSampleBuffer) error {
+ 	if buf.OutputPresentationTimestamp.CMTimeValue > 17446044073700192000 {
+ 		buf.OutputPresentationTimestamp.CMTimeValue = 0
+ 	}
++	if gsta.video != nil {
++		return gsta.offerVideo(buf)
++	}
+ 	if buf.HasFormatDescription {
+ 		//see above comment
+ 		buf.OutputPresentationTimestamp.CMTimeValue = 0
+@@ -251,6 +288,38 @@ func (gsta *GstAdapter) Consume(buf coremedia.CMSampleBuffer) error {
+ 	return nil
+ }
+ 
++// offerVideo runs on the USB reader goroutine and never waits for GStreamer.
++func (gsta *GstAdapter) offerVideo(buf coremedia.CMSampleBuffer) error {
++	sample := videoSample{pts: buf.OutputPresentationTimestamp.CMTimeValue}
++	if buf.HasFormatDescription {
++		//see above comment
++		sample.pts = 0
++		params := parameterSets(buf.FormatDescription.PPS, buf.FormatDescription.SPS)
++		gsta.video.setParams(params...)
++		sample.nalus = append(sample.nalus, params...)
++	}
++	nalus, keyframe := splitAvcc(buf.SampleData)
++	sample.nalus, sample.keyframe = append(sample.nalus, nalus...), keyframe
++	ok := gsta.video.offer(sample)
++	if gsta.video.due(30 * time.Second) {
++		st := gsta.video.stats
++		log.Infof("video gate: in=%d queued=%d dropped=%d overflows=%d recoveries=%d keyframes=%d maxDepth=%d",
++			st.in, st.queued, st.dropped, st.overflows, st.recoveries, st.keyframes, st.maxDepth)
++	}
++	if !ok {
++		return fmt.Errorf("no keyframe within %s after the decoder fell behind; restarting the capture", videoKeyframeWait)
++	}
++	return nil
++}
++
++func (gsta GstAdapter) pushNalu(naluBytes []byte, pts uint64) {
++	gstBuf := gst.NewBufferAllocate(uint(len(naluBytes)))
++	gstBuf.SetPTS(pts)
++	gstBuf.SetDTS(0)
++	fillBuffer(gstBuf, naluBytes)
++	gsta.videoAppSrc.PushBuffer(gstBuf)
++}
++
+ func (gsta GstAdapter) sendWavHeader() {
+ 	wavData, _ := coremedia.GetWavHeaderBytes(100)
+ 	sampleLength := uint(len(wavData))
+@@ -258,7 +327,7 @@ func (gsta GstAdapter) sendWavHeader() {
+ 	gstBuf.SetPTS(0)
+ 	gstBuf.SetDTS(0)
+ 	//TODO: create CGO function that provides offsets so we can delete prependMarker again
+-	gstBuf.FillWithGoSlice(wavData)
++	fillBuffer(gstBuf, wavData)
+ 	gsta.audioAppSrc.PushBuffer(gstBuf)
+ }
+ 
+@@ -268,7 +337,7 @@ func (gsta GstAdapter) sendAudioSample(buf coremedia.CMSampleBuffer) error {
+ 	gstBuf.SetPTS(buf.OutputPresentationTimestamp.CMTimeValue)
+ 	gstBuf.SetDTS(0)
+ 	//TODO: create CGO function that provides offsets so we can delete prependMarker again
+-	gstBuf.FillWithGoSlice(buf.SampleData)
++	fillBuffer(gstBuf, buf.SampleData)
+ 	gsta.audioAppSrc.PushBuffer(gstBuf)
+ 
+ 	return nil
+@@ -297,7 +366,7 @@ func (gsta GstAdapter) writeNalu(naluBytes []byte, buf coremedia.CMSampleBuffer)
+ 	gstBuf.SetPTS(buf.OutputPresentationTimestamp.CMTimeValue)
+ 	gstBuf.SetDTS(0)
+ 	//TODO: create CGO function that provides offsets so we can delete prependMarker again
+-	gstBuf.FillWithGoSlice(naluBytes)
++	fillBuffer(gstBuf, naluBytes)
+ 	gsta.videoAppSrc.PushBuffer(gstBuf)
+ 	return nil
+ }
+@@ -310,3 +379,13 @@ func prependMarker(nalu []byte, length uint32) []byte {
+ 	copy(naluWithAnnexBMarker[4:], nalu)
+ 	return naluWithAnnexBMarker
+ }
++
++// fillBuffer copies data into the GstBuffer. gst.Buffer.FillWithGoSlice goes through C.CBytes and never frees
++// that copy, which leaks every audio and video sample (about 1 MB/s while mirroring). gst_buffer_fill copies
++// synchronously, so the Go slice can be passed directly.
++func fillBuffer(b *gst.Buffer, data []byte) int {
++	if len(data) == 0 {
++		return 0
++	}
++	return b.Fill(0, unsafe.Pointer(&data[0]), uint(len(data)))
++}
+diff --git a/screencapture/gstadapter/video_gate.go b/screencapture/gstadapter/video_gate.go
+new file mode 100644
+index 0000000..226b6dd
+--- /dev/null
++++ b/screencapture/gstadapter/video_gate.go
+@@ -0,0 +1,167 @@
++package gstadapter
++
++import (
++	"encoding/binary"
++	"time"
++)
++
++// videoGate hands H.264 samples from the USB reader to GStreamer without blocking the reader and without
++// letting a backlog build up.
++//
++// The phone sends about 60 frames a second whether or not the host keeps up, and the reader must answer every
++// one at once (some iOS versions end the stream when replies are late). Before this gate every sample went
++// straight into an appsrc with no limit, so a decoder that fell behind queued frames forever and each picture
++// was older than the last: a Raspberry Pi 5 measured 30 s behind after 17 minutes.
++//
++// Here the reader puts each sample in a short queue. When the queue is full the decoder is behind: everything
++// not yet handed to GStreamer is dropped and decoding restarts at the next keyframe, with the last parameter
++// sets sent first. Frames are lost instead of delayed, so a picture is never older than the queue. If no
++// keyframe arrives within maxWait, offer reports it and the capture session is restarted by its supervisor.
++type videoGate struct {
++	queue      chan videoSample
++	params     [][]byte // the latest SPS/PPS (Annex-B), re-sent before the keyframe that ends a drop
++	awaiting   bool     // dropping until the next keyframe
++	awaitSince time.Time
++	maxWait    time.Duration
++	now        func() time.Time
++	stats      gateStats
++	lastLog    time.Time
++}
++
++type videoSample struct {
++	nalus    [][]byte // Annex-B NAL units, in order
++	pts      uint64
++	keyframe bool
++}
++
++type gateStats struct {
++	in, queued, dropped, overflows, recoveries, keyframes uint64
++	maxDepth                                              int
++}
++
++func newVideoGate(depth int, maxWait time.Duration) *videoGate {
++	return &videoGate{queue: make(chan videoSample, depth), maxWait: maxWait, now: time.Now}
++}
++
++// setParams remembers the parameter sets sent with a format description.
++func (g *videoGate) setParams(nalus ...[]byte) {
++	g.params = append([][]byte{}, nalus...)
++}
++
++// offer runs on the USB reader's goroutine and never blocks. It returns false once no keyframe has arrived
++// for maxWait after a drop, so the caller can end the session instead of showing a frozen picture.
++func (g *videoGate) offer(s videoSample) bool {
++	g.stats.in++
++	if s.keyframe {
++		g.stats.keyframes++
++	}
++	if g.awaiting {
++		if !s.keyframe {
++			g.stats.dropped++
++			return g.now().Sub(g.awaitSince) < g.maxWait
++		}
++		g.awaiting = false
++		g.stats.recoveries++
++		s.nalus = append(append([][]byte{}, g.params...), s.nalus...)
++	}
++	if g.tryQueue(s) {
++		return true
++	}
++	// Full: the decoder is behind. Drop what GStreamer has not taken yet and restart at a keyframe.
++	g.stats.overflows++
++	for drained := false; !drained; {
++		select {
++		case <-g.queue:
++			g.stats.dropped++
++		default:
++			drained = true
++		}
++	}
++	if s.keyframe {
++		g.stats.recoveries++
++		s.nalus = append(append([][]byte{}, g.params...), s.nalus...)
++		if g.tryQueue(s) {
++			return true
++		}
++	}
++	g.stats.dropped++
++	g.awaiting, g.awaitSince = true, g.now()
++	return true
++}
++
++func (g *videoGate) tryQueue(s videoSample) bool {
++	select {
++	case g.queue <- s:
++		g.stats.queued++
++		if d := len(g.queue); d > g.stats.maxDepth {
++			g.stats.maxDepth = d
++		}
++		return true
++	default:
++		return false
++	}
++}
++
++// due reports, at most once per interval, that the statistics should be logged.
++func (g *videoGate) due(interval time.Duration) bool {
++	now := g.now()
++	if now.Sub(g.lastLog) < interval {
++		return false
++	}
++	g.lastLog = now
++	return true
++}
++
++// splitAvcc turns length-prefixed (AVCC) NAL units into Annex-B units and says whether one is an IDR slice.
++func splitAvcc(data []byte) (nalus [][]byte, keyframe bool) {
++	for len(data) >= 4 {
++		length := int(binary.BigEndian.Uint32(data))
++		if length <= 0 || length > len(data)-4 {
++			break
++		}
++		nalu := data[4 : 4+length]
++		if nalu[0]&0x1f == 5 {
++			keyframe = true
++		}
++		nalus = append(nalus, prependMarker(nalu, uint32(length)))
++		data = data[4+length:]
++	}
++	return nalus, keyframe
++}
++
++// parameterSets returns the format description's parameter sets as Annex-B units, sequence (NAL type 7) before
++// picture (type 8): h264parse drops a PPS that arrives before its SPS, and the decoder then rejects every slice.
++// The order comes from the NAL headers, not from the field names (in qvh's FormatDescriptor, the field named
++// PPS holds the SPS).
++func parameterSets(units ...[]byte) [][]byte {
++	var sequence, other [][]byte
++	for _, u := range units {
++		if len(u) == 0 {
++			continue
++		}
++		marked := prependMarker(u, uint32(len(u)))
++		if u[0]&0x1f == 7 {
++			sequence = append(sequence, marked)
++		} else {
++			other = append(other, marked)
++		}
++	}
++	return append(sequence, other...)
++}
++
++// monotonicPTS keeps presentation times rising across the video streams of one parked session. Each stream starts
++// its own clock near zero, and videorate drops every frame older than the last one it passed: a second stream
++// showed no picture until it had run as long as the first (2 minutes of nothing after a 2-minute stream).
++type monotonicPTS struct{ offset, last uint64 }
++
++const frameNanos = 16_666_667 // one frame at 60 fps
++
++func (m *monotonicPTS) next(pts uint64) uint64 {
++	at := pts + m.offset
++	if m.last > 0 && at <= m.last {
++		m.offset = m.last + frameNanos - pts
++		at = m.last + frameNanos
++	}
++	m.last = at
++	return at
++}
+diff --git a/screencapture/gstadapter/video_gate_test.go b/screencapture/gstadapter/video_gate_test.go
+new file mode 100644
+index 0000000..9baa528
+--- /dev/null
++++ b/screencapture/gstadapter/video_gate_test.go
+@@ -0,0 +1,118 @@
++package gstadapter
++
++import (
++	"testing"
++	"time"
++)
++
++func frame(id byte, keyframe bool) videoSample {
++	return videoSample{nalus: [][]byte{{0, 0, 0, 1, id}}, keyframe: keyframe}
++}
++
++func ids(g *videoGate) []byte {
++	var out []byte
++	for {
++		select {
++		case s := <-g.queue:
++			for _, n := range s.nalus {
++				out = append(out, n[4])
++			}
++		default:
++			return out
++		}
++	}
++}
++
++func TestKeepsUpWithoutDropping(t *testing.T) {
++	g := newVideoGate(3, time.Second)
++	for i := byte(1); i <= 3; i++ {
++		if !g.offer(frame(i, false)) {
++			t.Fatal("offer failed")
++		}
++	}
++	if got := ids(g); string(got) != "\x01\x02\x03" || g.stats.dropped != 0 {
++		t.Fatalf("got %v dropped %d", got, g.stats.dropped)
++	}
++}
++
++func TestOverflowDropsBacklogAndRestartsAtKeyframeWithParams(t *testing.T) {
++	g := newVideoGate(2, time.Second)
++	g.setParams([]byte{0, 0, 0, 1, 7}, []byte{0, 0, 0, 1, 8})
++	g.offer(frame(1, true))
++	g.offer(frame(2, false))
++	g.offer(frame(3, false)) // full: 1 and 2 are dropped, 3 cannot be decoded alone
++	g.offer(frame(4, false)) // still waiting for a keyframe
++	if got := ids(g); len(got) != 0 {
++		t.Fatalf("nothing may reach GStreamer before the next keyframe, got %v", got)
++	}
++	g.offer(frame(5, true))
++	g.offer(frame(6, false))
++	if got := ids(g); string(got) != "\x07\x08\x05\x06" {
++		t.Fatalf("decoding must restart with parameter sets then the keyframe, got %v", got)
++	}
++	if g.stats.overflows != 1 || g.stats.recoveries != 1 || g.stats.dropped != 4 {
++		t.Fatalf("stats %+v", g.stats)
++	}
++}
++
++func TestOverflowOnAKeyframeRestartsImmediately(t *testing.T) {
++	g := newVideoGate(1, time.Second)
++	g.offer(frame(1, false))
++	g.offer(frame(2, true)) // full, but this one can start decoding by itself
++	if got := ids(g); string(got) != "\x02" || g.awaiting {
++		t.Fatalf("got %v awaiting %v", got, g.awaiting)
++	}
++}
++
++func TestNoKeyframeForTooLongEndsTheSession(t *testing.T) {
++	clock := time.Unix(1000, 0)
++	g := newVideoGate(1, 3*time.Second)
++	g.now = func() time.Time { return clock }
++	g.offer(frame(1, false))
++	g.offer(frame(2, false)) // overflow
++	clock = clock.Add(2 * time.Second)
++	if !g.offer(frame(3, false)) {
++		t.Fatal("still within the wait")
++	}
++	clock = clock.Add(2 * time.Second)
++	if g.offer(frame(4, false)) {
++		t.Fatal("no keyframe for 4 s after an overflow must end the session")
++	}
++}
++
++func TestSplitAvccFindsIdrAndIgnoresTruncatedUnits(t *testing.T) {
++	data := []byte{0, 0, 0, 2, 0x65, 0xaa, 0, 0, 0, 1, 0x41, 0, 0, 0, 9, 0x41}
++	nalus, keyframe := splitAvcc(data)
++	if !keyframe || len(nalus) != 2 || string(nalus[0]) != "\x00\x00\x00\x01\x65\xaa" {
++		t.Fatalf("nalus %v keyframe %v", nalus, keyframe)
++	}
++	if _, keyframe := splitAvcc([]byte{0, 0, 0, 1, 0x41}); keyframe {
++		t.Fatal("a P slice is not a keyframe")
++	}
++}
++
++func TestParameterSetsPutSequenceFirstWhateverTheFieldNames(t *testing.T) {
++	sps, pps := []byte{0x67, 1}, []byte{0x68, 2}
++	for _, in := range [][][]byte{{pps, sps}, {sps, pps}} {
++		got := parameterSets(in...)
++		if len(got) != 2 || got[0][4] != 0x67 || got[1][4] != 0x68 {
++			t.Fatalf("got %v", got)
++		}
++	}
++}
++
++func TestPresentationTimesKeepRisingWhenANewStreamRestartsItsClock(t *testing.T) {
++	var m monotonicPTS
++	var got []uint64
++	for _, pts := range []uint64{0, 1e9, 120e9, 0, 5e8, 2e9} { // second stream: format sample at 0, then its own clock
++		got = append(got, m.next(pts))
++	}
++	for i := 1; i < len(got); i++ {
++		if got[i] <= got[i-1] {
++			t.Fatalf("times went back at %d: %v", i, got)
++		}
++	}
++	if got[4]-got[3] != 5e8 || got[5]-got[4] != 15e8 {
++		t.Fatalf("spacing inside a stream must be kept: %v", got)
++	}
++}
+diff --git a/screencapture/messageprocessor.go b/screencapture/messageprocessor.go
+index 47a60c0..4264c03 100644
+--- a/screencapture/messageprocessor.go
++++ b/screencapture/messageprocessor.go
+@@ -2,6 +2,7 @@ package screencapture
+ 
+ import (
+ 	"encoding/binary"
++	"os"
+ 	"time"
+ 
+ 	"github.com/danielpaulus/quicktime_video_hack/screencapture/coremedia"
+@@ -47,7 +48,7 @@ func NewMessageProcessorWithClockBuilder(usbWriter UsbWriter, stopSignal chan in
+ 		stopSignal:          stopSignal,
+ 		cmSampleBufConsumer: consumer,
+ 		clockBuilder:        clockBuilder,
+-		releaseWaiter:       make(chan interface{}),
++		releaseWaiter:       make(chan interface{}, 2),
+ 		firstAudioTimeTaken: false,
+ 		audioOnly:           audioOnly,
+ 	}
+@@ -97,6 +98,11 @@ func (mp *MessageProcessor) handleSyncPacket(data []byte) {
+ 
+ 		mp.localAudioClock = coremedia.NewCMClockWithHostTime(clockRef)
+ 		mp.deviceAudioClockRef = cwpaPacket.DeviceClockRef
++		if ParkSession {
++			mp.usbWriter.WriteDataToUsb(cwpaPacket.NewReply(clockRef))
++			log.Info("session open, video not requested")
++			return
++		}
+ 		if !mp.audioOnly {
+ 			deviceInfo := packet.NewAsynHpd1Packet(packet.CreateHpd1DeviceInfoDict())
+ 			log.Debug("Sending ASYN HPD1")
+@@ -159,6 +165,10 @@ func (mp *MessageProcessor) handleSyncPacket(data []byte) {
+ 		replyBytes := afmtPacket.NewReply()
+ 		log.Debugf("Send AFMT-REPLY {correlation:%x}", afmtPacket.CorrelationID)
+ 		mp.usbWriter.WriteDataToUsb(replyBytes)
++		if ParkSession {
++			// The phone answers a stream request with this at once, asleep or not: the parked session is alive.
++			log.Info("streams accepted")
++		}
+ 	case packet.SKEW:
+ 		skewPacket, err := packet.NewSyncSkewPacketFromBytes(data)
+ 		if err != nil {
+@@ -261,8 +271,11 @@ func (mp *MessageProcessor) handleAsyncPacket(data []byte) {
+ 			return
+ 		}
+ 		log.Debugf("Rcv:%s", relsPacket.String())
+-		var signal interface{}
+-		mp.releaseWaiter <- signal
++		// A parked session's StopStreams also ends in RELS, with nobody waiting: never block the reader.
++		select {
++		case mp.releaseWaiter <- nil:
++		default:
++		}
+ 	default:
+ 		log.Warnf("received unknown async packet type: %x", data)
+ 		mp.stop()
+@@ -272,6 +285,7 @@ func (mp *MessageProcessor) handleAsyncPacket(data []byte) {
+ //CloseSession shuts down the streams on the device by sending HPA0 and HPD0
+ //messages and waiting for RELS messages.
+ func (mp *MessageProcessor) CloseSession() {
++	mp.drainReleases()
+ 	log.Info("Telling device to stop streaming..")
+ 	mp.usbWriter.WriteDataToUsb(packet.NewAsynHPA0(mp.deviceAudioClockRef))
+ 	mp.usbWriter.WriteDataToUsb(packet.NewAsynHPD0())
+@@ -292,3 +306,36 @@ func (mp MessageProcessor) stop() {
+ 	var stop interface{}
+ 	mp.stopSignal <- stop
+ }
++
++// ParkSession (QVH_PARK=1) answers the phone's opening handshake but requests no video or audio until
++// StartStreams, and StopStreams ends them while the USB session stays open. The phone keeps its side of a
++// session after the host closes it; a later session on the same USB configuration then never gets the
++// opening PING. Keeping one session open for as long as the phone is plugged in avoids that, and a parked
++// session does not switch the phone's status bar to 9:41.
++var ParkSession = os.Getenv("QVH_PARK") != ""
++
++// StartStreams asks a parked session for video and audio. Call it only after "session open" is logged.
++// ponytail: runs on the signal goroutine beside the USB reader; each write is one whole message.
++func (mp *MessageProcessor) StartStreams() {
++	if !mp.audioOnly {
++		deviceInfo := packet.NewAsynHpd1Packet(packet.CreateHpd1DeviceInfoDict())
++		mp.usbWriter.WriteDataToUsb(deviceInfo)
++		mp.usbWriter.WriteDataToUsb(deviceInfo)
++	}
++	mp.usbWriter.WriteDataToUsb(packet.NewAsynHpa1Packet(packet.CreateHpa1DeviceInfoDict(), mp.deviceAudioClockRef))
++	log.Info("video requested")
++}
++
++// StopStreams ends video and audio and keeps the session open for the next StartStreams.
++func (mp *MessageProcessor) StopStreams() {
++	mp.drainReleases()
++	mp.usbWriter.WriteDataToUsb(packet.NewAsynHPA0(mp.deviceAudioClockRef))
++	mp.usbWriter.WriteDataToUsb(packet.NewAsynHPD0())
++	log.Info("video stopped, session kept open")
++}
++
++func (mp *MessageProcessor) drainReleases() {
++	for len(mp.releaseWaiter) > 0 {
++		<-mp.releaseWaiter
++	}
++}
+diff --git a/screencapture/park_test.go b/screencapture/park_test.go
+new file mode 100644
+index 0000000..57c2493
+--- /dev/null
++++ b/screencapture/park_test.go
+@@ -0,0 +1,55 @@
++package screencapture_test
++
++import (
++	"testing"
++	"time"
++
++	"github.com/danielpaulus/quicktime_video_hack/screencapture"
++	"github.com/danielpaulus/quicktime_video_hack/screencapture/packet"
++	"github.com/stretchr/testify/assert"
++)
++
++func TestParkedSessionRequestsVideoOnlyWhenAsked(t *testing.T) {
++	screencapture.ParkSession = true
++	defer func() { screencapture.ParkSession = false }()
++	usb := UsbTestDummy{dataReceiver: make(chan []byte, 8)}
++	mp := screencapture.NewMessageProcessor(usb, make(chan interface{}), usb, false)
++	cwpa, _ := packet.NewSyncCwpaPacketFromBytes(loadFromFile("cwpa-request1")[4:])
++
++	mp.ReceiveData(loadFromFile("cwpa-request1")[4:])
++	assert.Equal(t, [][]byte{cwpa.NewReply(cwpa.DeviceClockRef + 1000)}, drain(usb), "parked: clock reply only")
++
++	mp.StartStreams()
++	hpd1 := packet.NewAsynHpd1Packet(packet.CreateHpd1DeviceInfoDict())
++	assert.Equal(t, [][]byte{hpd1, hpd1, packet.NewAsynHpa1Packet(packet.CreateHpa1DeviceInfoDict(), cwpa.DeviceClockRef)}, drain(usb))
++
++	mp.ReceiveData(loadFromFile("afmt-request")[4:])
++	assert.Equal(t, [][]byte{loadFromFile("afmt-reply")}, drain(usb), "a stream request is answered as before")
++
++	mp.StopStreams()
++	assert.Equal(t, [][]byte{packet.NewAsynHPA0(cwpa.DeviceClockRef), packet.NewAsynHPD0()}, drain(usb))
++	done := make(chan bool)
++	go func() {
++		for i := 0; i < 5; i++ { // releases nobody waits for must not stop the USB reader
++			mp.ReceiveData(loadFromFile("asyn-rels")[4:])
++		}
++		done <- true
++	}()
++	select {
++	case <-done:
++	case <-time.After(time.Second):
++		t.Fatal("a release with nobody waiting blocked the reader")
++	}
++}
++
++func drain(usb UsbTestDummy) [][]byte {
++	var out [][]byte
++	for {
++		select {
++		case b := <-usb.dataReceiver:
++			out = append(out, b)
++		default:
++			return out
++		}
++	}
++}
+diff --git a/screencapture/usbadapter.go b/screencapture/usbadapter.go
+index 0879537..fc5a6bc 100644
+--- a/screencapture/usbadapter.go
++++ b/screencapture/usbadapter.go
+@@ -1,9 +1,12 @@
+ package screencapture
+ 
+ import (
++	"context"
+ 	"encoding/binary"
+ 	"fmt"
+ 	"io"
++	"sync/atomic"
++	"time"
+ 
+ 	"github.com/pkg/errors"
+ 
+@@ -11,6 +14,17 @@ import (
+ 	log "github.com/sirupsen/logrus"
+ )
+ 
++const usbWriteTimeout = 1 * time.Second
++
++type contextStreamReader struct {
++	ctx    context.Context
++	stream *gousb.ReadStream
++}
++
++func (r contextStreamReader) Read(p []byte) (int, error) {
++	return r.stream.ReadContext(r.ctx, p)
++}
++
+ //UsbAdapter reads and writes from AV Quicktime USB Bulk endpoints
+ type UsbAdapter struct {
+ 	outEndpoint   *gousb.OutEndpoint
+@@ -21,7 +35,9 @@ type UsbAdapter struct {
+ 
+ //WriteDataToUsb implements the UsbWriter interface and sends the byte array to the usb bulk endpoint.
+ func (usbAdapter *UsbAdapter) WriteDataToUsb(bytes []byte) {
+-	_, err := usbAdapter.outEndpoint.Write(bytes)
++	ctx, cancel := context.WithTimeout(context.Background(), usbWriteTimeout)
++	defer cancel()
++	_, err := usbAdapter.outEndpoint.WriteContext(ctx, bytes)
+ 	if err != nil {
+ 		log.Error("failed sending to usb", err)
+ 	}
+@@ -64,21 +80,19 @@ func (usbAdapter *UsbAdapter) StartReading(device IosDevice, receiver UsbDataRec
+ 	}
+ 	log.Debugf("Got QT iface:%s", iface.String())
+ 
+-	inboundBulkEndpointIndex, inboundBulkEndpointAddress, err := findBulkEndpoint(iface.Setting, gousb.EndpointDirectionIn)
++	inboundBulkEndpointIndex, err := findBulkEndpoint(iface.Setting, gousb.EndpointDirectionIn)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	outboundBulkEndpointIndex, outboundBulkEndpointAddress, err := findBulkEndpoint(iface.Setting, gousb.EndpointDirectionOut)
+-	if err != nil {
+-		return err
+-	}
+-
+-	err = clearFeature(usbDevice, inboundBulkEndpointAddress, outboundBulkEndpointAddress)
++	outboundBulkEndpointIndex, err := findBulkEndpoint(iface.Setting, gousb.EndpointDirectionOut)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
++	// The phone sends the first packet. A raw CLEAR_FEATURE(ENDPOINT_HALT)
++	// here resets the device's data toggle without resetting Linux's copy.
++	// Leave the claimed endpoints alone and post the bulk IN read.
+ 	inEndpoint, err := iface.InEndpoint(inboundBulkEndpointIndex)
+ 	if err != nil {
+ 		log.Error("couldnt get InEndpoint")
+@@ -101,24 +115,39 @@ func (usbAdapter *UsbAdapter) StartReading(device IosDevice, receiver UsbDataRec
+ 	}
+ 	log.Debug("Endpoint claimed")
+ 	log.Infof("Device '%s' USB connection ready, waiting for ping..", device.SerialNumber)
++	readCtx, cancelRead := context.WithCancel(context.Background())
++	defer cancelRead()
++	readerDone := make(chan struct{})
++	var received, readClosed int32
++	reader := contextStreamReader{ctx: readCtx, stream: stream}
+ 	go func() {
++		defer close(readerDone)
+ 		lengthBuffer := make([]byte, 4)
+ 		for {
+-			n, err := io.ReadFull(stream, lengthBuffer)
++			n, err := io.ReadFull(reader, lengthBuffer)
+ 			if err != nil {
+ 				log.Errorf("Failed reading 4bytes length with err:%s only received: %d", err, n)
++				atomic.StoreInt32(&readClosed, 1)
++				select {
++				case stopSignal <- nil:
++				default:
++				}
+ 				return
+ 			}
++			atomic.StoreInt32(&received, 1)
+ 			//the 4 bytes header are included in the length, so we need to subtract them
+ 			//here to know how long the payload will be
+ 			length := binary.LittleEndian.Uint32(lengthBuffer) - 4
+ 			dataBuffer := make([]byte, length)
+ 
+-			n, err = io.ReadFull(stream, dataBuffer)
++			n, err = io.ReadFull(reader, dataBuffer)
+ 			if err != nil {
+ 				log.Errorf("Failed reading payload with err:%s only received: %d/%d bytes", err, n, length)
+-				var signal interface{}
+-				stopSignal <- signal
++				atomic.StoreInt32(&readClosed, 1)
++				select {
++				case stopSignal <- nil:
++				default:
++				}
+ 				return
+ 			}
+ 			if usbAdapter.Dump {
+@@ -132,7 +161,17 @@ func (usbAdapter *UsbAdapter) StartReading(device IosDevice, receiver UsbDataRec
+ 	}()
+ 
+ 	<-stopSignal
+-	receiver.CloseSession()
++	if atomic.LoadInt32(&received) != 0 && atomic.LoadInt32(&readClosed) == 0 {
++		receiver.CloseSession()
++	} else {
++		log.Info("Skipping CloseSession: no active device stream")
++	}
++	cancelRead()
++	select {
++	case <-readerDone:
++	case <-time.After(2 * time.Second):
++		log.Warn("Timed out waiting for USB reader to stop")
++	}
+ 	log.Info("Closing usb stream")
+ 
+ 	err = stream.Close()
+@@ -152,26 +191,13 @@ func (usbAdapter *UsbAdapter) StartReading(device IosDevice, receiver UsbDataRec
+ 	return nil
+ }
+ 
+-func clearFeature(usbDevice *gousb.Device, inboundBulkEndpointAddress gousb.EndpointAddress, outboundBulkEndpointAddress gousb.EndpointAddress) error {
+-	val, err := usbDevice.Control(0x02, 0x01, 0, uint16(inboundBulkEndpointAddress), make([]byte, 0))
+-	if err != nil {
+-		return errors.Wrap(err, "clear feature failed")
+-	}
+-	log.Debugf("Clear Feature RC: %d", val)
+-
+-	val, err = usbDevice.Control(0x02, 0x01, 0, uint16(outboundBulkEndpointAddress), make([]byte, 0))
+-	log.Debugf("Clear Feature RC: %d", val)
+-	return errors.Wrap(err, "clear feature failed")
+-}
+-
+-func findBulkEndpoint(setting gousb.InterfaceSetting, direction gousb.EndpointDirection) (int, gousb.EndpointAddress, error) {
++func findBulkEndpoint(setting gousb.InterfaceSetting, direction gousb.EndpointDirection) (int, error) {
+ 	for _, v := range setting.Endpoints {
+ 		if v.Direction == direction {
+-			return v.Number, v.Address, nil
+-
++			return v.Number, nil
+ 		}
+ 	}
+-	return 0, 0, errors.New("Inbound Bulkendpoint not found")
++	return 0, fmt.Errorf("no endpoint for direction %v", direction)
+ }
+ 
+ func findAndClaimQuickTimeInterface(config *gousb.Config) (*gousb.Interface, error) {

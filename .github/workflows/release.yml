@@ -1,0 +1,46 @@
+name: Verify prepared image
+# Supply only the approved public fields. Never upload the factory record or per-unit data.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Staged AirTap version
+        required: true
+      revision:
+        description: Approved AirTap commit (source.airTapRevision)
+        required: true
+      compressed:
+        description: Approved image.compressedSha256
+        required: true
+      raw:
+        description: Approved image.uncompressedSha256
+        required: true
+      release:
+        description: Approved source.prebuiltSignedRuntime
+        required: true
+      sequence:
+        description: Approved source.runtimeSequence
+        required: true
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Verify exact draft assets and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision }}
+          COMPRESSED: ${{ inputs.compressed }}
+          RAW: ${{ inputs.raw }}
+          RELEASE: ${{ inputs.release }}
+          SEQUENCE: ${{ inputs.sequence }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$REVISION" = "$GITHUB_SHA" ]]
+          gh release download "$VERSION" -D "$RUNNER_TEMP/ready"
+          python3 -m installer.verify_release "$RUNNER_TEMP/ready" "$VERSION" "$REVISION" "$COMPRESSED" "$RAW" "$RELEASE" "$SEQUENCE"

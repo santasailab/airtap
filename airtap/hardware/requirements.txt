@@ -1,0 +1,5 @@
+# Runtime dependencies copied from the reviewed Pi environment, which runs Python 3.13.
+dbus-fast==5.2.0
+pillow==13.0.0
+numpy==2.5.5
+cryptography==51.0.1

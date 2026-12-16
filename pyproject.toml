@@ -1,0 +1,26 @@
+[project]
+name = "airtap"
+dynamic = ["version"]
+description = "Let your AI use your iPhone through a Raspberry Pi, over MCP."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.13"
+
+[tool.ruff]
+line-length = 120
+target-version = "py313"
+extend-exclude = [".data"]
+
+[tool.ruff.lint]
+# Pyflakes (unused and undefined names) and syntax errors. The code keeps its own formatting.
+select = ["F", "E9"]
+
+[tool.ruff.lint.per-file-ignores]
+# dbus-fast reads D-Bus signatures ("o", "s", "ay") from these annotations.
+"airtap/hardware/ios_agent/bluez.py" = ["F821", "F722"]
+"airtap/hardware/ios_agent/le_hid.py" = ["F821", "F722"]
+# Ruff reads `except ... as error` followed by `error = cause` as an unused binding; its autofix changed behaviour.
+"airtap/charger/controls.py" = ["F841"]
+"airtap/charger/mcp_server.py" = ["F841"]
+"firmware/connected/ble_setup.py" = ["F821", "F722"]
+"firmware/connected/mcp_server.py" = ["F841"]

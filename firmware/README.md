@@ -1,6 +1,6 @@
 # One Pi 5 image, two ways to set up a phone
 
-[AirTap 2026.12.0](https://github.com/santasailab/airtap/releases/tag/2026.12.0) includes build 201 for a US Raspberry Pi 5. Use a 32 GB or larger microSD card.
+[AirTap 2026.12.0](https://github.com/santasailab/airtap/releases/tag/2026.12.0) includes build 201 for a US Raspberry Pi 5. Use a 32 GB or larger microSD card. **US** means the image sets the Wi-Fi country to the United States on first boot, which decides the channels the radio may use. There is no image for other regions yet.
 
 **Both setups use the same 828 MB image.** The small Imager file tells Raspberry Pi Imager where to download that image, how to verify it and how to apply your Wi-Fi settings. Choose one method below.
 
@@ -104,6 +104,24 @@ To install build 201 on an older compatible local image, finish active sessions 
 
 The updater verifies the signature, file hashes and version before installing. If the capture update is pending, keep the phone unplugged and repeat the command. Never run the source installer on a signed image.
 
+### Which build is installed
+
+On a signed image, run this on the Pi. Build 201 prints `"sequence":201`.
+
+```sh
+sudo grep -o '"sequence":[0-9]*' /opt/supercharger/current/manifest.json
+```
+
+The setup page's footer shows the version on a source install. On build 201 it shows `dev`, so use the command. With AirTap Connect and no terminal, the app says whether the charger is up to date.
+
+### Hear about a new version
+
+A Pi in local control does not check for updates and sends nothing to AirTap to ask. On this repository, choose **Watch › Custom › Releases**, or follow the [releases feed](https://github.com/santasailab/airtap/releases.atom). Each release's notes say what changed and give the update command. AirTap Connect needs no watching. The app says when an update is waiting for you to unplug the iPhone.
+
+### Operating system updates
+
+An AirTap update replaces AirTap's own files and leaves Raspberry Pi OS alone. The image does not install operating system security updates by itself. If you created a login in Imager, run `sudo apt-get update && sudo apt-get upgrade` on the Pi from time to time. The [threat model](../THREAT_MODEL.md#assumptions) assumes you do. Without a login, as on a card set up from the app with customization skipped, operating system fixes arrive only with a new image. Flashing it erases the card, so you pair again.
+
 ## Check a download
 
 Download `SHA256SUMS` and `SHA256SUMS.sig` from the same release as your files. From the downloads directory on Linux, verify the checksums with OpenSSL 3 and the public key in a trusted AirTap checkout. Replace `~/airtap` with your checkout path.
@@ -112,6 +130,24 @@ Download `SHA256SUMS` and `SHA256SUMS.sig` from the same release as your files. 
 openssl pkeyutl -verify -rawin -pubin -inkey ~/airtap/firmware/trusted-public.pem -in SHA256SUMS -sigfile SHA256SUMS.sig &&
   sha256sum --check --ignore-missing SHA256SUMS
 ```
+
+On a Mac, the built-in `openssl` is LibreSSL and cannot run this check. Install OpenSSL 3 with [Homebrew](https://brew.sh) (`brew install openssl@3`) and use it by its full path.
+
+```sh
+"$(brew --prefix openssl@3)/bin/openssl" pkeyutl -verify -rawin -pubin -inkey ~/airtap/firmware/trusted-public.pem -in SHA256SUMS -sigfile SHA256SUMS.sig &&
+  shasum -a 256 --check --ignore-missing SHA256SUMS
+```
+
+Raspberry Pi Imager checks the image against the SHA-256 in the Imager file. It does not check the signature. The commands above do.
+
+## What is on the card
+
+The image is 64-bit Raspberry Pi OS Lite (Debian 13) with AirTap installed. AirTap on the card comes from two places.
+
+- **This repository.** In build 201, 77 of the 98 files in the signed firmware are this repository at the release's commit, laid out by `firmware/export.py`. To check, run `git checkout 2026.12.0 && python3 firmware/export.py /tmp/airtap-export` and compare the hashes it prints with the same paths in `manifest.json`.
+- **The private release repository.** The other 21 files and the first-boot scripts install, start and update the firmware: the updater, its launcher and service files, first-boot setup, the AirTap Connect enrollment settings, and a prebuilt copy of the USB capture program so the Pi need not compile it. You can read them on the card. They are not published here, so the image cannot be rebuilt from this repository alone.
+
+To run only code you can build from this repository, [install from source](../docs/install.md#1-prepare-your-pi).
 
 ## Where a change belongs
 
@@ -141,9 +177,20 @@ not start an update on anyone's Pi.
 
 A maintainer imports the reviewed commit into the private release repository
 in a separate pull request. That repository checks the exported files and
-signs one build. Internal chargers try it first. After hardware testing,
-maintainers approve the same build for beta testers, then for everyone else.
-Connected chargers check for their approved version automatically. Local
+signs one build. Maintainers test it on their own hardware first. The same
+build is then approved for beta testers and, after that, for everyone else.
+Each approval is a reviewed change made by a maintainer. There is no fixed
+waiting period between them, and the beta step adds real-world use only
+when testers are enrolled.
+
+Beta testers are AirTap Connect owners who agreed to receive builds early.
+Maintainers add their chargers by hand. There is no sign-up in the app yet.
+A release published here is a build already approved for everyone, so local
+owners never receive a beta build.
+
+Connected chargers check for their approved version automatically. The
+updater refuses a build older than the newest it has installed, and it
+tries to restore the previous verified build when an install fails. Local
 owners on the universal image install a signed update themselves.
 
 A change to first boot or the operating system also needs a new image.

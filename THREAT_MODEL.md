@@ -2,7 +2,7 @@
 
 AirTap gives an AI app control of an iPhone. This page says who can reach what, what AirTap defends against, and what it leaves to you. Use it to judge whether something is a vulnerability before you report it ([SECURITY.md](SECURITY.md)).
 
-This page covers local access. The service accounts and socket paths describe source installations and the earlier local image. See [universal image setup](#universal-image-candidate) for the separate hosted access model.
+This page covers local access. The service accounts and socket paths describe source installations and the earlier local image. See [universal image setup](#universal-image) for the separate hosted access model.
 
 ## What is worth protecting
 
@@ -50,10 +50,10 @@ This page covers local access. The service accounts and socket paths describe so
 ## Assumptions
 
 - The phone is unlocked by its owner, or by `airtap_unlock` with a passcode the owner chose to save on the charger.
-- The Pi runs the supported Raspberry Pi OS and receives its security updates (`sudo apt-get update && sudo apt-get upgrade`).
+- The Pi runs the supported Raspberry Pi OS and receives its security updates (`sudo apt-get update && sudo apt-get upgrade`). The official image does not install them by itself. See [operating system updates](firmware/README.md#operating-system-updates).
 - The person running `airtap setup` owns the phone, or has its owner's permission.
 
-## Universal image candidate
+## Universal image
 
 The local access model above applies after the administrator selects local
 control. Use a trusted network and keep the SSH login private. A new image

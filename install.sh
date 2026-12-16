@@ -3,8 +3,8 @@
 #
 #   git clone https://github.com/santasailab/airtap.git && cd airtap && sudo ./install.sh
 #
-# Run it again after `git pull` to update. Once a signed release is published, `sudo airtap update` runs it from the
-# newest release instead. Your phone setup and MCP address are kept.
+# Run it again after `git pull` to update. `sudo airtap update` runs it from the newest signed release
+# instead. Your phone setup and MCP address are kept.
 # Options: --rebuild-usb  build the USB screen-capture programs again even if they are installed.
 #
 # The ready-made image's build runs the same steps in two halves:

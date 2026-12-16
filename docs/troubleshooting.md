@@ -87,6 +87,6 @@ Raspberry Pi OS keeps the journal in memory, so a power cut erases it. These sma
 
 ## Reporting a problem
 
-Include your setup type, Pi and iPhone models, iOS version, and steps to reproduce the problem. If you have terminal access, use `sudo readlink /opt/supercharger/current` on a signed card or `readlink /opt/airtap/current` on an earlier local or source install. With only the app, report its version and the setup step instead.
+Include your setup type, Pi and iPhone models, iOS version, and steps to reproduce the problem. If you have terminal access, use `sudo readlink /opt/supercharger/current` on a signed card or `readlink /opt/airtap/current` on an earlier local or source install. [Which build is installed](../firmware/README.md#which-build-is-installed) gives the build number. With only the app, report its version and the setup step instead.
 
 Share only the relevant lines. Remove phone content, device IDs, names, Wi-Fi details, tokens, passcodes and secret links. For security issues, [report privately](../SECURITY.md).

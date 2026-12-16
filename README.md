@@ -6,11 +6,14 @@ AirTap lets an AI app use your iPhone through a Raspberry Pi 5. The Pi sees the 
 
 ## Get started
 
-- **Local control · source preview** — [Install from source on a Pi 5](docs/install.md#1-prepare-your-pi) with 64-bit Raspberry Pi OS Lite (Debian 13). No reflash is needed on a compatible Pi. It runs your own Model Context Protocol (MCP) server. [Connect Codex, Claude, Gemini, Cursor, VS Code or another MCP app](docs/connect-your-ai.md) without an AirTap account. Keep the setup and MCP links private. Anyone with either link can use your phone.
-- **AirTap Connect** — [Flash the official image](https://airtap.com/raspberry-pi), sign in or create an account in the AirTap iPhone app and pair your phone. Your own Pi gets the same hosted service and automatic updates as a charger bought from AirTap.
+[Download AirTap OS for Raspberry Pi 5 (US)](https://github.com/santasailab/airtap/releases/tag/2026.12.0) · [Setup guide](firmware/README.md) · [Update an existing Pi](firmware/README.md#update-an-existing-pi)
 
-> [!IMPORTANT]
-> The universal Pi 5 image is in development. If you have the browser-enabled image, [set up Wi-Fi in Imager](firmware/README.md#flash-for-browser-setup) or connect Ethernet, then open [http://airtap.local](http://airtap.local) to choose local control or Connect. Switching later requires reflashing and pairing your phone again. Flashing erases the card.
+One image supports two setups. Use a 32 GB or larger microSD card. Flashing erases the card. Switching setups later requires a fresh flash and pairing again.
+
+- **Local control** — [Set Wi-Fi in Imager](firmware/README.md#flash-for-browser-setup) or connect Ethernet. Open [airtap.local](http://airtap.local) on your network and [connect your AI app](docs/connect-your-ai.md). No AirTap account needed. Keep setup and MCP links private.
+- **AirTap Connect** — Skip Imager customization. Open the AirTap iPhone app, sign in or create an account, then choose **Add an AirTap**. You get the same service and automatic updates as a charger bought from AirTap.
+
+Already running a compatible Raspberry Pi OS? [Install from source](docs/install.md#1-prepare-your-pi) for local control without erasing your card.
 
 ## Learn more
 

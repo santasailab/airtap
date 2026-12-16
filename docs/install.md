@@ -6,9 +6,9 @@ AirTap runs a local server on your Raspberry Pi 5. Your AI app can see the iPhon
 | --- | --- |
 | A Pi 5 and your own AI app | [Install from source](#1-prepare-your-pi). Keep your existing compatible OS or start with a spare card. |
 | A Pi 5 and the AirTap iPhone app | Follow [AirTap Connect setup](https://airtap.com/raspberry-pi) and sign in or create an account. |
-| A browser-enabled universal test image | [Use the matching Imager manifest](../firmware/README.md#flash-for-browser-setup). Set Wi-Fi in Imager or connect Ethernet. SSH is optional. Open [airtap.local](http://airtap.local) and choose Local control or AirTap Connect. |
+| A new microSD card | [Use the matching Imager manifest](../firmware/README.md#flash-for-browser-setup). Set Wi-Fi in Imager or connect Ethernet. SSH is optional. Open [airtap.local](http://airtap.local) and choose Local control or AirTap Connect. |
 
-**Source preview.** The universal image is still in testing. You do not need an AirTap release download for the source installation. Never run the source installer over a signed image. Switching modes on the universal image requires erasing and reflashing the card.
+Use the [official image](https://github.com/santasailab/airtap/releases/tag/2026.12.0) for a fresh card. The steps below are for an existing compatible OS. Never run the source installer over a signed image. Switching modes on the universal image requires erasing and reflashing the card.
 
 ## 1. Prepare your Pi
 
@@ -62,9 +62,9 @@ git pull --ff-only
 sudo ./install.sh
 ```
 
-This keeps pairing and the private links. Use `sudo ./install.sh --rebuild-usb` if the USB programs need rebuilding. The standalone source updater (`sudo airtap update`) needs a published release with a source archive and checksums signed by the AirTap release key. No release is published yet, so use the clone procedure during the preview.
+This keeps pairing and the private links. Use `sudo ./install.sh --rebuild-usb` if the USB programs need rebuilding. To install a published source release instead, use `sudo airtap update` on a source installation. It verifies the signature on the checksums and checks the source archive before installing it.
 
-For a [signed universal card](../firmware/README.md), use only matching signed updates. AirTap Connect handles its own updates.
+For a [signed universal card](../firmware/README.md#update-an-existing-pi), use the three matching firmware files. AirTap Connect handles its own updates.
 
 ## Set up a different iPhone
 

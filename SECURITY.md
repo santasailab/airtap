@@ -22,7 +22,7 @@ Please include:
 
 ## Scope
 
-During the source preview, report issues against the current main branch and include the commit from `git rev-parse --short HEAD`. For installed images include the firmware version if available. Read the [threat model](THREAT_MODEL.md) first: it says what AirTap protects against and what it does not. These are usually out of scope:
+For source installations, report issues against the current main branch and include the commit from `git rev-parse --short HEAD`. For installed images include the firmware version if available. Read the [threat model](THREAT_MODEL.md) first: it says what AirTap protects against and what it does not. These are usually out of scope:
 
 - Someone who has the MCP address using the phone. The address is the password.
 - Attacks that need root on the Pi, or physical access to the Pi or to an unlocked iPhone.

@@ -1,9 +1,15 @@
 # One Pi 5 image, two ways to set up a phone
 
-This guide is for testers with a matching universal image and Imager manifest.
-The image is still in development. For account-free setup today, [install from
-source](../docs/install.md#1-prepare-your-pi). For the existing app setup, use
-[AirTap Connect](https://airtap.com/raspberry-pi).
+[AirTap 2026.12.0](https://github.com/santasailab/airtap/releases/tag/2026.12.0) includes build 201 for a US Raspberry Pi 5. Use a 32 GB or larger microSD card.
+
+| What you want to do | What to download |
+| --- | --- |
+| Set Wi-Fi for local control | Open [the Imager file](https://github.com/santasailab/airtap/releases/download/2026.12.0/airtap_rpi5.rpi-imager-manifest) in Raspberry Pi Imager. It downloads and verifies the image. |
+| Set up with the app or use Ethernet | Choose **Use custom** in Imager and select [the compressed image (828 MB)](https://github.com/santasailab/airtap/releases/download/2026.12.0/airtap_rpi5-2026.12.0.img.xz). Skip OS customization. |
+| Update an existing local image | [Install the signed firmware (5.7 MB)](#update-an-existing-pi). Keep your settings and pairing. |
+| Keep an existing Raspberry Pi OS installation | [Install from source](../docs/install.md#1-prepare-your-pi) for local control. |
+
+For **AirTap Connect**, boot the new card with your phone unplugged. In the iPhone app, sign in or create an account and select **Add an AirTap**. The app guides you through Wi-Fi, updates and pairing.
 
 You can flash this image at home and use the same AirTap Connect service as a
 charger bought from AirTap. The Pi creates its own identity on first boot and
@@ -28,8 +34,6 @@ that step, so the Pi won't know which Wi-Fi network to join.
 
 1. Open the matching `.rpi-imager-manifest` file in Imager. You can also
    select it under **App Options › Content Repository › Use custom file**.
-   If you received both files together, keep the manifest and image in
-   the same folder.
 2. Choose **Raspberry Pi 5**, **AirTap** and the microSD card you want to erase.
 3. Continue through **Customisation**. Set your location and, if prompted,
    create a username and password for the Pi. These are local login details.
@@ -74,13 +78,38 @@ select a different controller. Until you choose, the Pi keeps hosted access,
 local phone control and automatic downloads off.
 A unit with the earlier hosted private connector retains its own protocol.
 
-For a **local universal card**, download `manifest.json`, `manifest.sig` and
-`firmware.tar.gz` from one approved release into a directory on the Pi.
-Unplug the phone and run `sudo airtap update /path/to/directory`. The installed
-verifier checks the signature, payload and increasing version. Repeat the
-command if the native capture update is still pending. For source installs, follow the
-[clone update steps](../docs/install.md#update). Do not install a source checkout
-on top of the signed image.
+## Update an existing Pi
+
+**AirTap Connect** checks for approved firmware automatically. **Source installations** use [the source update instructions](../docs/install.md#update).
+
+For **local control on a signed image**, use the command in the [release notes](https://github.com/santasailab/airtap/releases). Use all three files from one version. You can skip the full image. If you are already on build 201, there is nothing to install for this release.
+
+To install build 201 on an older compatible local image, finish active sessions and unplug the iPhone. Run this in a terminal on the Pi or over SSH.
+
+```sh
+(
+  set -eu
+  version=2026.12.0
+  base="https://github.com/santasailab/airtap/releases/download/$version"
+  dir=$(mktemp -d)
+  for file in firmware.tar.gz manifest.json manifest.sig; do
+    curl -fLsS --proto '=https' --retry 2 "$base/$file" -o "$dir/$file"
+  done
+  printf 'Saved update in %s\n' "$dir"
+  sudo airtap update "$dir"
+)
+```
+
+The updater verifies the signature, file hashes and version before installing. If the capture update is pending, keep the phone unplugged and repeat the command. Never run the source installer on a signed image.
+
+## Check a download
+
+Download `SHA256SUMS` and `SHA256SUMS.sig` from the same release as your files. From the downloads directory on Linux, verify the checksums with OpenSSL 3 and the public key in a trusted AirTap checkout. Replace `~/airtap` with your checkout path.
+
+```sh
+openssl pkeyutl -verify -rawin -pubin -inkey ~/airtap/firmware/trusted-public.pem -in SHA256SUMS -sigfile SHA256SUMS.sig &&
+  sha256sum --check --ignore-missing SHA256SUMS
+```
 
 ## Where a change belongs
 

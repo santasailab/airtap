@@ -8,14 +8,27 @@ a Pi or a phone.
 
 The address holds the secret, so the page is no more open than the MCP address, which already controls the phone.
 """
+import json
 from pathlib import Path
 import time
 
 PAGE = (Path(__file__).with_name("setup_page.html")).read_bytes()
-try:  # the repository root in a checkout, the release folder on a charger (install.sh copies it)
-    VERSION = (Path(__file__).resolve().parents[2] / "VERSION").read_text().strip()
-except OSError:
-    VERSION = "dev"
+
+
+def _version(root):
+    """The release in a checkout or a source install (install.sh copies VERSION); the build on a signed image."""
+    try:
+        return (root / "VERSION").read_text().strip()
+    except OSError:
+        pass
+    try:  # the release folder on a signed image holds the package and its signed manifest
+        build = json.loads((root / "manifest.json").read_bytes())["sequence"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return "dev"
+    return "build {}".format(build) if type(build) is int else "dev"
+
+
+VERSION = _version(Path(__file__).resolve().parents[2])
 SETUP_SOCKET = Path("/run/airtap-setup/setup.sock")
 STEPS = ("connect", "calibrate", "cancel", "forget")
 # Sent with the page. No referrer: the address holds the secret, and the page links to the docs on GitHub.

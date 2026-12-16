@@ -160,3 +160,47 @@ test("AI clients copy the local address in their own format and keep it masked o
     }
   }
 });
+
+test("Terminal setup rejects a server name before contacting the client and never prints the link", async t => {
+  const { page, open } = await setup(t, 320);
+  await open();
+  const { spawnSync } = require("node:child_process");
+  const docs = readFileSync(join(__dirname, "../../docs/connect-your-ai.md"), "utf8");
+  for (const [tab, cli] of [["Claude Code", "claude"], ["Codex", "codex"], ["Gemini CLI", "gemini"]]) {
+    await page.getByRole("button", { name: tab, exact: true }).click();
+    await page.locator("#copy-snippet").click();
+    const cmd = await page.evaluate(() => window.copied);
+    // Run the actual copied command with just a fake client, even on a developer's Mac.
+    const run = (value, result = 0) => spawnSync("/bin/bash", ["-c", `
+      ${cli}() {
+        for arg do :; done
+        printf "called:%s\\n" "$arg" >&3
+        echo "$arg"
+        echo "$arg" >&2
+        return ${result}
+      }
+      export -f ${cli}
+      ${cmd}
+    `], { input: value + "\n", encoding: "utf8", stdio: ["pipe", "pipe", "pipe", "pipe"], env: { PATH: "/bin:/usr/bin" } });
+    for (const value of ["airtap", "", origin + "/setup/" + secret, origin + "/mcp/short", cmd]) {
+      const p = run(value);
+      assert.equal(p.output[3], "");
+      assert.notEqual(p.status, 0);
+      assert.match(p.stderr, /Copy link/);
+    }
+    assert.ok(docs.includes(cmd));
+    assert.equal(cmd.includes(secret), false);
+    assert.equal(await page.locator("#terminal-first").isVisible(), true);
+    assert.equal(await page.locator("#terminal-second").isVisible(), true);
+    await page.getByRole("button", { name: "Copy link", exact: true }).click();
+    const url = await page.evaluate(() => window.copied);
+    assert.equal(url, origin + "/mcp/" + secret);
+    for (const status of [0, 1]) {
+      const p = run(url, status);
+      assert.equal(p.status, status);
+      assert.equal(p.output[3], "called:" + url + "\n");
+      assert.equal((p.stdout + p.stderr).includes(secret), false);
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  }
+});

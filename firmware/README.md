@@ -170,14 +170,32 @@ that key is kept:
 openssl pkeyutl -sign -rawin -inkey /path/to/release-key.pem -in SHA256SUMS -out SHA256SUMS.sig
 ```
 
-`sudo airtap update` installs a release only when `SHA256SUMS.sig` matches
-the public key the Pi already holds (`firmware/trusted-public.pem`). Stage
-the output files and `SHA256SUMS.sig` on a new draft release for that
-version. Run **Verify prepared image** on a ref at the exact release revision.
-Supply the version, AirTap revision, compressed and uncompressed image hashes,
-signed runtime release and sequence directly from the independent approval
-record. The workflow compares the draft file list, source archive, both signatures,
-exported runtime files, Imager metadata and both image hashes. Verify these
-inputs against the approval before publishing. Keep the full factory record,
-unit data and signing credentials out of the draft and workflow inputs.
-The factory, website and Imager must use the same compressed SHA-256.
+The source installer checks `SHA256SUMS.sig` against
+`firmware/trusted-public.pem`. A signed image uses `sudo airtap update DIR`
+and checks the signature on the runtime manifest.
+
+Stage the output files and `SHA256SUMS.sig` on a draft release. Check out the
+approved AirTap revision. Set the variables below from the independent
+approval record. Use the full revision, compressed and uncompressed SHA-256,
+signed runtime release ID and numeric sequence. With a maintainer account
+that can read drafts, download and verify the staged files before publishing.
+
+```sh
+(
+  set -eu
+  dir=$(mktemp -d)
+  gh release download "$version" --repo santasailab/airtap --dir "$dir"
+  python3 -m installer.verify_release "$dir" "$version" "$revision" \
+    "$compressed" "$raw" "$release" "$sequence"
+)
+```
+
+The verifier checks the asset list, source archive, both signatures, exported
+runtime files, Imager metadata and both image hashes. Keep the full factory
+record, unit data and signing credentials out of release assets and workflow
+inputs. Publish only the verified files from the approved revision.
+
+Run **Verify prepared image** again on the published tag with the same values.
+The workflow has read-only access and cannot download drafts. Check the
+download links without signing in. The factory, website and Imager must use
+the same compressed SHA-256.

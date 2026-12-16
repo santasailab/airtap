@@ -20,14 +20,19 @@ To check the connection, ask your AI app to call `airtap_status`. An answer mean
 
 Your private address looks like `http://192.168.1.24:8790/mcp/<secret>`. Use the actual link from your setup page. If you have terminal access, `sudo airtap link` also prints it. Anyone with the address can use your phone. Keep commands containing that link out of shared logs and shell history. A client that takes an API key can use `http://192.168.1.24:8790/mcp` with the secret sent as `Authorization: Bearer <secret>`.
 
-For the Bash commands below, copy the command first and run it on your computer. **At the hidden prompt**, copy the MCP address separately, paste it and press Enter. The link stays out of the typed command and shell history. It can still appear briefly in process arguments and persist in the client’s settings. Use a trusted computer, avoid shared clipboards and never commit a client configuration containing your link. Prefer the client’s private settings where available.
+For Claude Code, Codex and Gemini CLI, use the two copy buttons on the Pi setup page.
+
+1. **Copy command.** Paste it into Terminal on your computer and press Enter. Keep `$url` exactly as written.
+2. **Copy link.** When Terminal prompts for the private MCP address, paste the link and press Enter again. The paste is hidden. Use the full `/mcp/` link from the button.
+
+The link stays out of the typed command and shell history. It can still appear briefly in process arguments and persist in the client’s settings. Use a trusted computer, avoid shared clipboards and never commit a client configuration containing your link. Prefer the client’s private settings where available.
 
 ## Codex
 
 Choose **Codex** on the setup page and copy the command into a terminal on your computer.
 
 ```sh
-bash -c 'IFS= read -rsp "Paste your private MCP address: " url && printf "\n" && codex mcp add airtap-local --url "$url"'
+bash -c 'IFS= read -rsp "Paste your private MCP address: " url || exit 1; printf "\n"; [[ $url =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?/mcp/[A-Za-z0-9_-]{43,}$ ]] || { echo "Invalid MCP address. Run again and use Copy link on the AirTap page." >&2; exit 1; }; codex mcp add airtap-local --url "$url" >/dev/null 2>&1 || { echo "Could not add AirTap. Check that the CLI is installed and the entry does not already exist." >&2; exit 1; }; echo "AirTap added."'
 ```
 
 Open a new Codex CLI session and use `/mcp` to check for `airtap-local`. In the desktop app you can also go to **Settings › MCP servers › Add server**, choose **Streamable HTTP**, paste your private link and restart. See [OpenAI’s MCP setup guide](https://developers.openai.com/codex/mcp/).
@@ -37,7 +42,7 @@ Open a new Codex CLI session and use `/mcp` to check for `airtap-local`. In the 
 Choose **Gemini CLI** and run the copied command on your computer. The [user scope](https://geminicli.com/docs/tools/mcp-server/) keeps your link out of the project directory.
 
 ```sh
-bash -c 'IFS= read -rsp "Paste your private MCP address: " url && printf "\n" && gemini mcp add --scope user --transport http airtap-local "$url"'
+bash -c 'IFS= read -rsp "Paste your private MCP address: " url || exit 1; printf "\n"; [[ $url =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?/mcp/[A-Za-z0-9_-]{43,}$ ]] || { echo "Invalid MCP address. Run again and use Copy link on the AirTap page." >&2; exit 1; }; gemini mcp add --scope user --transport http airtap-local "$url" >/dev/null 2>&1 || { echo "Could not add AirTap. Check that the CLI is installed and the entry does not already exist." >&2; exit 1; }; echo "AirTap added."'
 ```
 
 Restart Gemini CLI and ask it to call `airtap_status`.
@@ -49,10 +54,12 @@ Choose **VS Code** on the setup page and copy the JSON. In the Command Palette, 
 ## Claude Code
 
 ```sh
-bash -c 'IFS= read -rsp "Paste your private MCP address: " url && printf "\n" && claude mcp add --transport http airtap "$url"'
+bash -c 'IFS= read -rsp "Paste your private MCP address: " url || exit 1; printf "\n"; [[ $url =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?/mcp/[A-Za-z0-9_-]{43,}$ ]] || { echo "Invalid MCP address. Run again and use Copy link on the AirTap page." >&2; exit 1; }; claude mcp add --transport http airtap "$url" >/dev/null 2>&1 || { echo "Could not add AirTap. Check that the CLI is installed and the entry does not already exist." >&2; exit 1; }; echo "AirTap added."'
 ```
 
-Ask Claude Code to call `airtap_status` to verify the connection before starting a task.
+Open a new Claude Code session in the same directory and ask it to call `airtap_status`. The default entry is local to that project.
+
+If an earlier command saved a server name or a setup page as the URL, check `claude mcp get airtap` privately. Its output can show your full address. Only if the local entry is wrong, run `claude mcp remove --scope local airtap` in that directory and repeat both steps.
 
 ## Claude Desktop
 

@@ -112,6 +112,9 @@
   .term { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
   .term-head { background: #f4f9fe; padding: 8px 14px; border-bottom: 1px solid var(--line); }
   .file { font: 13px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+  .terminal-step { margin: 20px 0 12px; }
+  .term details { margin: 0; }
+  .term summary { padding: 10px 17px; font-size: 14px; }
   .term pre { padding: 17px; }
   .s { color: #124f94; }
   .k, .p { color: #11704c; }
@@ -233,12 +236,7 @@
     </div>
     <div id="local">
       <h2>Use an app on this network</h2>
-      <p>Copy the settings for your app or use the MCP address directly. Anyone with this link on your network can control your iPhone. Keep it out of chat, screenshots and shared files.</p>
-      <div class="url">
-        <code id="url"></code>
-        <button class="ghost" id="reveal" aria-pressed="false">Show</button>
-        <button class="primary" id="copy-url">Copy link</button>
-      </div>
+      <p>Choose your AI app for setup instructions. Anyone with this link on your network can control your iPhone. Keep it out of chat, screenshots and shared files.</p>
       <div class="tabs" role="group" aria-label="AI app">
         <button data-tab="code" aria-pressed="true">Claude Code</button>
         <button data-tab="codex" aria-pressed="false">Codex</button>
@@ -248,9 +246,23 @@
         <button data-tab="vscode" aria-pressed="false">VS Code</button>
         <button data-tab="other" aria-pressed="false">Other MCP</button>
       </div>
+      <div class="terminal-step" id="terminal-first" hidden>
+        <h3>1. Run the command in Terminal</h3>
+        <p>On your computer, paste the command exactly as copied and press Enter. Leave <code>$url</code> as it is.</p>
+      </div>
       <div class="term">
         <div class="term-head"><span class="file" id="file"></span><button id="copy-snippet">Copy</button></div>
+        <details id="terminal-preview" hidden><summary>View command</summary><pre id="command-text"></pre></details>
         <pre id="snippet"></pre>
+      </div>
+      <div class="terminal-step" id="terminal-second" hidden>
+        <h3>2. Paste the private link</h3>
+        <p>When Terminal asks for the MCP address, click <strong>Copy link</strong> below. Paste it into Terminal and press Enter again. The link stays hidden while you paste.</p>
+      </div>
+      <div class="url">
+        <code id="url"></code>
+        <button class="ghost" id="reveal" aria-pressed="false">Show</button>
+        <button class="primary" id="copy-url">Copy link</button>
       </div>
       <p class="hint" id="tab-hint"></p>
     </div>
@@ -405,19 +417,17 @@ setInterval(tick, 1000);
 
 function terminal(command, hint) {
   // Prompt separately so the private URL is never part of a command saved in shell history.
-  const prompt = `bash -c 'IFS= read -rsp "Paste your private MCP address: " url && printf "\\n" && ${command} "$url"'`;
-  return { file: "Terminal · Bash",
-    hint: "Run the command on your Mac or Linux computer. At the hidden prompt, copy the MCP address above, paste it and press Enter. " + hint,
-    text: () => [el("span", { class: "p" }, "$ "), prompt],
+  const prompt = String.raw`bash -c 'IFS= read -rsp "Paste your private MCP address: " url || exit 1; printf "\n"; [[ $url =~ ^https?://[A-Za-z0-9.-]+(:[0-9]+)?/mcp/[A-Za-z0-9_-]{43,}$ ]] || { echo "Invalid MCP address. Run again and use Copy link on the AirTap page." >&2; exit 1; }; ${command} "$url" >/dev/null 2>&1 || { echo "Could not add AirTap. Check that the CLI is installed and the entry does not already exist." >&2; exit 1; }; echo "AirTap added."'`;
+  return { file: "Terminal · Bash", terminal: true, hint,
     copy: () => prompt };
 }
 
 const SNIPPETS = {
-  code: terminal("claude mcp add --transport http airtap", "Then ask Claude Code to call airtap_status to check the connection."),
+  code: terminal("claude mcp add --transport http airtap", "Open a new Claude Code session in the same folder and ask it to call airtap_status."),
   codex: terminal("codex mcp add airtap-local --url",
-    "Run this on your computer, then open a new Codex session and check /mcp. In the desktop app, you can also add the link in Settings › MCP servers › Add server using Streamable HTTP."),
+    "Open a new Codex session and check /mcp. In the desktop app, you can also add the link in Settings › MCP servers › Add server using Streamable HTTP."),
   gemini: terminal("gemini mcp add --scope user --transport http airtap-local",
-    "Run this on your computer and restart Gemini CLI. The link stays in your user settings, outside your project."),
+    "Restart Gemini CLI. The link stays in your user settings, outside your project."),
   vscode: { file: "mcp.json", hint: "In the Command Palette, run MCP: Open User Configuration. Merge the entry into servers and start airtap-local.",
             json: u => ({ servers: { "airtap-local": { type: "http", url: u } } }) },
   desktop: { file: "claude_desktop_config.json", hint: "Settings › Developer › Edit Config, then restart Claude Desktop. npx needs Node.js.",
@@ -444,7 +454,20 @@ function showConnect() {
   const snippet = SNIPPETS[tab];
   $("file").textContent = snippet.file;
   $("tab-hint").textContent = snippet.hint;
-  $("snippet").replaceChildren(...(snippet.json ? highlight(JSON.stringify(snippet.json(shown(mcpUrl)), null, 2)) : snippet.text(shown(mcpUrl))));
+  const terminal = Boolean(snippet.terminal);
+  for (const id of ["terminal-first", "terminal-second", "terminal-preview"]) $(id).hidden = !terminal;
+  $("snippet").hidden = terminal;
+  const copy = $("copy-snippet");
+  const label = terminal ? "Copy command" : "Copy";
+  if (copy.dataset.label !== label) {
+    clearTimeout(copy.resetLabel);
+    copy.dataset.label = copy.textContent = label;
+  }
+  $("command-text").textContent = terminal ? snippet.copy() : "";
+  if (!terminal) {
+    const url = shown(mcpUrl);
+    $("snippet").replaceChildren(...(snippet.json ? highlight(JSON.stringify(snippet.json(url), null, 2)) : snippet.text(url)));
+  }
 }
 
 async function copyText(text, buttonEl) {

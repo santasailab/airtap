@@ -2,6 +2,8 @@
 
 [AirTap 2026.12.0](https://github.com/santasailab/airtap/releases/tag/2026.12.0) includes build 201 for a US Raspberry Pi 5. Use a 32 GB or larger microSD card.
 
+**Both setups use the same 828 MB image.** The small Imager file tells Raspberry Pi Imager where to download that image, how to verify it and how to apply your Wi-Fi settings. Choose one method below.
+
 | What you want to do | What to download |
 | --- | --- |
 | Set Wi-Fi for local control | Open [the Imager file](https://github.com/santasailab/airtap/releases/download/2026.12.0/airtap_rpi5.rpi-imager-manifest) in Raspberry Pi Imager. It downloads and verifies the image. |

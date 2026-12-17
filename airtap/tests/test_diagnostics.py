@@ -372,6 +372,8 @@ class RootSideTests(unittest.TestCase):
             path.write_text(json.dumps({'current': 'pi-' + 'a' * 40, 'previous': '../../etc/passwd', 'pending': {'x': 1},
                                         'highestSequence': 3, 'highestRelease': None}))
             self.assertEqual(diagnostics.update_releases(path), {'current': 'pi-' + 'a' * 40, 'previous': None})
+            path.write_text(json.dumps({'current': 'pi-' + 'a' * 40 + '-e', 'previous': 'pi-' + 'b' * 40}))
+            self.assertEqual(diagnostics.update_releases(path), {'current': None, 'previous': 'pi-' + 'b' * 40})
             path.write_text('[]')
             self.assertIsNone(diagnostics.update_releases(path))
 

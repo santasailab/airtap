@@ -65,7 +65,7 @@ _SINGLE = re.compile(r'(?<![A-Za-z0-9])[\'‘](.{0,400}?)[\'’](?![A-Za-z0-9])'
 _SAFE_QUOTED = re.compile(r'/[A-Za-z0-9_./:@+…-]*')
 _NON_ASCII = re.compile(r'[^\s<>]*[^\x00-\x7f…’‘“”][^\s<>]*')  # the whole word, so no part of a name is left
 _CONTROL = re.compile(r'[\x00-\x1f\x7f]+')
-_RELEASE_NAME = re.compile(r'pi-[0-9a-f]{40}(?:-e)?')
+_RELEASE_NAME = re.compile(r'pi-[0-9a-f]{40}')
 # Messages of ours that carry a name the person chose, by their shape.
 _SHAPES = (
     (re.compile(r'(paired with \S+ )\(.*\)(; trusting)'), r'\1(<phone>)\2'),
@@ -527,7 +527,7 @@ def collect(minutes, *, release, root=None, attached=None, phone_status=None, se
         'collectedAt': datetime.fromtimestamp(now, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'windowMinutes': minutes,
         'facts': {
-            'release': release if isinstance(release, str) and re.fullmatch(r'development|[0-9a-f]{40}(?:-e)?', release) else 'development',
+            'release': release if isinstance(release, str) and re.fullmatch(r'development|[0-9a-f]{40}', release) else 'development',
             'uptimeSeconds': safe(uptime),
             'services': safe(services, {unit: 'unknown' for unit in UNITS}),
             'phone': phone_facts(attached, phone_status),

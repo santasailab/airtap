@@ -304,6 +304,34 @@ class IOSHardware:
         self.validate_execution(command, observation)
         self._loop.run_until_complete(self._execute(command, observation))
 
+    def trigger_screenshot(self, reference: Frame, admission) -> None:
+        """Send one iPhone screenshot shortcut after USB file access is ready."""
+        from airtap.hardware.ios_agent.hid_client import expected_attachment
+
+        attachment = reference.attachment_id
+        if not attachment or self.guard.attachment_id() != attachment:
+            raise HardwareUnavailable("Phone changed before screenshot")
+        if not self.input_enabled:
+            raise HardwareUnavailable("Physical input is disabled")
+        status = self._loop.run_until_complete(self.hid_call("status"))
+        if not self._bluetooth_ready(status):
+            raise HardwareUnavailable("Phone input is unavailable")
+        # The phone will save this image to Photos. Even with the general screen
+        # guard off, require the same orientation and a match down to codec noise.
+        current = self.capture()
+        if current.attachment_id != attachment or reference.image is None or not same_screen(reference, current):
+            raise HardwareUnavailable("Screen changed before screenshot")
+        admission()
+        if not self.input_enabled or self.guard.attachment_id() != attachment:
+            raise HardwareUnavailable("Phone input is unavailable")
+        if current.source_timestamp is None or not 0 <= self.clock() - current.source_timestamp <= self.max_frame_age:
+            raise StaleCapture("Captured frame is stale")
+        token = expected_attachment.set(attachment)
+        try:
+            self._loop.run_until_complete(self.hid_call("key", combo="cmd+shift+3"))
+        finally:
+            expected_attachment.reset(token)
+
     def execute_run_tap(self, command, observation, current):
         self.last_timing = None
         self.validate_execution(command, observation)

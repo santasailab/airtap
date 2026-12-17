@@ -332,6 +332,9 @@ class LinkJournal:
         self.db.execute("CREATE TABLE IF NOT EXISTS identity (id INTEGER PRIMARY KEY CHECK(id=1), fingerprint TEXT NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS connection_state (id INTEGER PRIMARY KEY CHECK(id=1), attachment TEXT, event TEXT)")
         self.key = hmac.new(token.encode(), b"supercharger-device-link-journal-v1", hashlib.sha256).digest()
+        # A native screenshot may include content missing from screen sharing.
+        # Journal its request for replay protection, but keep its pixels only in memory.
+        self._screenshots = {}
         fingerprint = hashlib.sha256(self.key).hexdigest()
         prior = self.db.execute("SELECT fingerprint FROM identity WHERE id=1").fetchone()
         if prior and prior[0] != fingerprint:
@@ -372,13 +375,16 @@ class LinkJournal:
         self.db.commit()
 
     def pending(self):
-        row = self.db.execute("SELECT completion FROM requests WHERE state='completed' ORDER BY rowid LIMIT 1").fetchone()
-        return json.loads(row[0]) if row else None
+        row = self.db.execute("SELECT id,completion FROM requests WHERE state='completed' ORDER BY rowid LIMIT 1").fetchone()
+        if row is None:
+            return None
+        return self._screenshots.get(row[0]) or json.loads(row[1])
 
     def acknowledge(self, request_id: str):
         pending = self.pending()
         if pending is None or pending["requestId"] != request_id:
             raise CloudLinkError("Cloud acknowledged an unexpected request")
+        self._screenshots.pop(request_id, None)
         self.db.execute("UPDATE requests SET state='acknowledged',completion=NULL WHERE id=?", (request_id,))
         # An acknowledged row only refuses a replay, and the request's permission is dead
         # within 120 seconds. Keep the newest 1,000 so the journal does not grow with every look.
@@ -404,7 +410,10 @@ class LinkJournal:
         self.db.commit()
         return True
 
-    def finish(self, request_id: str, completion: dict):
+    def finish(self, request_id: str, completion: dict, *, screenshot=False):
+        if screenshot and "result" in completion:
+            self._screenshots[request_id] = completion
+            completion = {"requestId": request_id, "error": "Screenshot interrupted. Do not repeat the capture."}
         self.db.execute("UPDATE requests SET state='completed',completion=? WHERE id=?",
                         (json.dumps(completion, allow_nan=False), request_id))
         self.db.commit()
@@ -462,12 +471,17 @@ def validate_response(value: Any) -> dict:
         raise CloudLinkError("Cloud command fields are invalid")
     if not isinstance(result["requestId"], str) or not 1 <= len(result["requestId"]) <= 256:
         raise CloudLinkError("Cloud request ID is invalid")
-    if (not isinstance(result["operation"], str) or result["operation"] not in {"observe", "apps", "shared-documents", "execute", "sequence", "close", "unlock", "prepare-controls", "wake", "keepalive"}
+    if (not isinstance(result["operation"], str) or result["operation"] not in {"observe", "apps", "shared-documents", "dialog-screenshot", "execute", "sequence", "close", "unlock", "prepare-controls", "wake", "keepalive"}
             or not isinstance(result["grant"], str)):
         raise CloudLinkError("Cloud command operation or permission is invalid")
     session_identity(result["session"])
     if not isinstance(result["payload"], dict):
         raise CloudLinkError("Cloud command payload is invalid")
+    if result["operation"] == "dialog-screenshot":
+        payload = result["payload"]
+        if (set(payload) != {"observationId"} or not isinstance(payload["observationId"], str)
+                or not 1 <= len(payload["observationId"]) <= 256):
+            raise CloudLinkError("Invalid screenshot request")
     if result["operation"] == "shared-documents":
         source = result["payload"].get("source")
         if set(result["payload"]) != {"source"} or (source is not None and
@@ -531,6 +545,7 @@ class CloudLink:
         self._app_sign_in_probe_at = 0
         self._tap_runs_probe_at = 0  # until then the server is not told this charger sends runs of taps itself
         self._sequence_probe_at = 0  # nor that it runs a move, its steps and the look after as one command
+        self._screenshot_probe_at = 0
         self._firmware_check_probe_at = 0
         self._onboarding_firmware_check_probe_at = 0
         self._last_firmware_check_at = float('-inf')
@@ -629,12 +644,12 @@ class CloudLink:
 
     def _drain_worker(self):
         try:
-            completion = self._completed.get_nowait()
+            completion, screenshot = self._completed.get_nowait()
         except queue.Empty:
             return
-        self.journal.finish(completion["requestId"], completion)
+        self.journal.finish(completion["requestId"], completion, screenshot=screenshot)
         observation = completion.get('result')
-        if isinstance(observation, dict) and 'capturedAt' in observation and self._wants_screens():
+        if not screenshot and isinstance(observation, dict) and 'capturedAt' in observation and self._wants_screens():
             self._watch_screen(observation)
         if self._worker is not None:
             self._worker.join()
@@ -782,6 +797,8 @@ class CloudLink:
                 return {"requestId": request_id, "error": "device.updating"}
             if operation == "observe":
                 result = self.runtime.observe(session, grant)
+            elif operation == "dialog-screenshot":
+                result = self.runtime.dialog_screenshot(session, grant, payload["observationId"])
             elif operation == "apps":
                 if payload.get("icons"):
                     result = self.runtime.apps(session, grant, with_icons=True, known_icon_ids=payload.get("knownIcons", []))
@@ -822,6 +839,8 @@ class CloudLink:
                         str(error) if isinstance(error, GrantDenied) else type(error).__name__)
             return {"requestId": request_id, "error": str(error)}
         except Exception as error:
+            if response.get('operation') == 'dialog-screenshot':
+                return {"requestId": request_id, "error": "Native screenshot unavailable. Do not repeat or guess a button."}
             if response.get('operation') == 'observe':
                 code = ('observe.capture_stale' if isinstance(error, StaleCapture) else
                         'observe.capture_unavailable' if isinstance(error, HardwareUnavailable) else
@@ -857,7 +876,7 @@ class CloudLink:
                 message = ('Phone-control preparation stopped; no task action was sent.' if response.get('operation') == 'prepare-controls'
                            else 'Device operation interrupted; input effect is unknown. Observe before continuing.')
                 completion = {"requestId": response["requestId"], "error": message}
-            self._completed.put(completion)
+            self._completed.put((completion, response['operation'] == 'dialog-screenshot'))
             if response.get('operation') in {'prepare-controls', 'wake'}:
                 self._refresh_status.set()
             self._poll_now.set()
@@ -881,6 +900,10 @@ class CloudLink:
             except CloudLinkHTTPError as error:
                 if error.status not in {400, 422}:
                     raise
+                if 'dialog-screenshot' in body['capabilities']:
+                    self._screenshot_probe_at = now + 60
+                    body = {**body, 'capabilities': [cap for cap in body['capabilities'] if cap != 'dialog-screenshot']}
+                    continue
                 if 'sequence' in body['capabilities']:
                     # The newest word goes first, alone: an older server rejects unknown capability names.
                     self._sequence_probe_at = now + 60
@@ -1085,6 +1108,8 @@ class CloudLink:
                 body['capabilities'] = [*body['capabilities'], 'tap-runs']
             if now >= self._sequence_probe_at and getattr(self.runtime, 'sequence_available', False):
                 body['capabilities'] = [*body['capabilities'], 'sequence']
+            if now >= self._screenshot_probe_at and getattr(self.runtime, 'dialog_screenshot_available', False):
+                body['capabilities'] = [*body['capabilities'], 'dialog-screenshot']
             if now >= self._setup_cable_proof_probe_at:
                 body['capabilities'] = [*body['capabilities'], 'setup-cable-proof']
             if now >= self._weekly_schedules_probe_at:
@@ -1232,7 +1257,7 @@ class CloudLink:
         else:
             completion = self._perform(response)
         try:
-            self.journal.finish(request_id, completion)
+            self.journal.finish(request_id, completion, screenshot=response['operation'] == 'dialog-screenshot')
         except Exception:
             self.runtime.disconnect()
             raise

@@ -15,10 +15,20 @@ from airtap.hardware.ios_agent.le_hid import BASE_PATH, HID_PATH, Keyboard
 class LayoutTests(unittest.TestCase):
     def setUp(self):
         self.keyboard = Keyboard(Mock())
+        for report in self.keyboard.reports.values():
+            report.StartNotify()
         self.at = {o.path: o for o in self.keyboard._objects}
 
     def reference(self, characteristic):
         return self.at[characteristic.path + "/d0"].value
+
+    def test_cannot_notify_an_unsubscribed_mouse(self):
+        report = mouse_report(1)
+        mouse = self.keyboard.reports[report[0]]
+        mouse.StopNotify()
+        with self.assertRaises(OSError):
+            self.keyboard.send(report)
+        self.assertEqual(mouse.value, mouse_report()[1:])
 
     def test_a_report_goes_to_the_characteristic_of_its_id_without_the_id_byte(self):
         for report in (keyboard_report(2, [4]), absolute_report(0, 16384, 300), consumer_report(0x223),

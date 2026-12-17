@@ -229,6 +229,54 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
             await core.mouse_click(hold=0)
         self.assertEqual(core.buttons, 0)
 
+    async def test_click_cannot_release_on_a_replacement_link_even_with_the_same_peer_and_sender(self):
+        core, _, host = self.make()
+        click = asyncio.create_task(core.mouse_click(hold=0))
+        await asyncio.sleep(0)  # after down, before up
+        self.assertEqual(self.drain(host), [mouse_report(1)])
+        core.attach(core.peer, core._link)
+        with self.assertRaises(NotConnected):
+            await click
+        self.assertEqual(self.drain(host), [])
+        self.assertEqual(core.buttons, 0)
+        await core.mouse_click(hold=0)
+        self.assertEqual(self.drain(host), [mouse_report(1), mouse_report()])
+
+    async def test_queued_click_and_running_movement_stop_at_reconnect(self):
+        core, _, host = self.make()
+        stream = asyncio.create_task(core.mouse_stream(1, 0, 3, interval=0))
+        click = asyncio.create_task(core.mouse_click(hold=0))
+        await asyncio.sleep(0)
+        self.assertEqual(self.drain(host), [mouse_report(0, 1, 0)])
+        core.attach(core.peer, core._link)
+        for task in (stream, click):
+            with self.assertRaises(NotConnected):
+                await task
+        self.assertEqual(self.drain(host), [])
+
+    async def test_a_stop_and_immediate_handback_cannot_revive_a_queued_click(self):
+        core, _, host = self.make()
+        async with core.lock:
+            click = asyncio.create_task(core.mouse_click(hold=0))
+            await asyncio.sleep(0)
+            await core.estop()
+            core.resume()
+        with self.assertRaises(NotConnected):
+            await click
+        self.assertFalse(any(any(report[1:]) for report in self.drain(host)))
+        await core.mouse_click(hold=0)
+        self.assertEqual(self.drain(host), [mouse_report(1), mouse_report()])
+
+    async def test_cancelling_a_click_releases_once_on_the_same_link(self):
+        core, _, host = self.make()
+        click = asyncio.create_task(core.mouse_click(hold=1))
+        await asyncio.sleep(0)
+        click.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await click
+        self.assertEqual(self.drain(host), [mouse_report(1), mouse_report()])
+        self.assertEqual(core.buttons, 0)
+
     async def test_mouse_absolute_wake_flag_controls_zero_relative_report(self):
         core, _, host = self.make()
         await core.mouse_absolute(1234, 5678, settle=0)

@@ -256,6 +256,7 @@ class Keyboard:
         self._led_writers.clear()
         for report in self.reports.values():
             report.notifying = False
+            report.value = bytes(len(report.value))
 
     def lost(self) -> None:
         """Whoever had taken the keyboard no longer has it: it is to be taken again."""
@@ -288,6 +289,14 @@ class Keyboard:
         self.lost()
         if self.changed:
             self.changed()
+        # Forget any held state before a new subscriber can read it. If only one
+        # report went away, release held inputs on the remaining subscriptions.
+        for report_id in (REPORT_KEYBOARD, REPORT_MOUSE, REPORT_CONSUMER):
+            report = self.reports[report_id]
+            held = report.value[0] if report_id == REPORT_MOUSE else any(report.value)
+            report.value = bytes(len(report.value))
+            if held and report.notifying:
+                report.send(report.value)
 
     def _look(self, settled: bool = False) -> None:
         """Whether the phone on the cable has now taken the keyboard. Called when anything it rests on changes."""
@@ -316,4 +325,7 @@ class Keyboard:
     def send(self, report: bytes) -> None:
         """Send one report as hid_descriptor builds it. Its first byte is the report ID, which over GATT is
         the characteristic the rest goes to and is not sent."""
-        self.reports[report[0]].send(report[1:])
+        target = self.reports[report[0]]
+        if not target.notifying:
+            raise OSError("HID report has no subscriber")
+        target.send(report[1:])

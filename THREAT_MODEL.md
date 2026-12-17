@@ -62,6 +62,22 @@ selects the hosted connection, where AirTap handles authorization and relays
 phone data. These paths are mutually exclusive. Source installs remain local.
 See [the official image](firmware/README.md) for setup and update differences.
 
+### Permission dialogs on AirTap Connect
+
+iOS can leave a permission dialog out of the USB video. With the owner's
+permission to save a screenshot to Photos, a connected assistant can request
+one native screenshot for the current task. This can reveal information
+that the video omits, such as a map in a location request. The iPhone keeps
+the original in Photos.
+
+The Pi checks a separate signed request for the current phone and screen.
+It uses the Bluetooth screenshot shortcut and reads a newly saved PNG over
+USB. It rejects ambiguous captures. The Pi returns an image without photo
+metadata and keeps the pending reply in memory. The assistant must read the
+app, request and choice from that image and verify the result after a tap.
+Only one tap is allowed within 30 seconds. If the dialog disappears, the
+tap could hit the app underneath. Local MCP does not offer this operation.
+
 ## Before pairing on a universal card
 
 Use this page on a trusted home network only. Plain HTTP exposes the submitted

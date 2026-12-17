@@ -120,7 +120,7 @@ class GrantVerifier:
 
     def verify(self, token: str, session: dict, attachment_id: Optional[str], operation: str) -> dict:
         session = session_identity(session)
-        if operation not in {"observe", "apps", "shared-documents", "execute", "close", "unlock", "prepare-controls", "wake", "keepalive"}:
+        if operation not in {"observe", "apps", "shared-documents", "dialog-screenshot", "execute", "close", "unlock", "prepare-controls", "wake", "keepalive"}:
             raise GrantDenied("Unsupported permission operation")
         if not isinstance(token, str) or len(token) > 8192:
             raise GrantDenied("Malformed task permission")
@@ -133,6 +133,10 @@ class GrantVerifier:
         if not hmac.compare_digest(signature, expected) or header != {"alg": "HS256", "typ": "JWT"}:
             raise GrantDenied("Invalid task permission signature or algorithm")
         fields = {"iss", "aud", "userId", "sessionId", "attachmentId", "mode", "iat", "exp"}
+        if operation == "dialog-screenshot":
+            fields.add("dialogScreenshot")
+            if session["mode"] != "assist":
+                raise GrantDenied("Only a requested task can take a screenshot")
         if operation == "shared-documents":
             fields.add("documentRead")
             if session["mode"] != "learn":
@@ -147,8 +151,9 @@ class GrantVerifier:
         if not isinstance(claims["attachmentId"], str) or not 1 <= len(claims["attachmentId"]) <= 512:
             raise GrantDenied("Task permission has no phone attachment")
         issued, expiry, now = claims["iat"], claims["exp"], self.clock()
+        lifetime = {"wake": 40, "dialog-screenshot": 30}.get(operation, 120)
         if (type(issued) is not int or type(expiry) is not int or not math.isfinite(now)
-                or not 0 < expiry - issued <= (40 if operation == 'wake' else 120)
+                or not 0 < expiry - issued <= lifetime
                 or now >= expiry):
             raise GrantDenied("Task permission is expired or outside its allowed lifetime")
         if operation != "close" and (attachment_id is None or claims["attachmentId"] != attachment_id):
@@ -412,6 +417,37 @@ class GrantedRuntime:
         with self._lock:
             self._observations[result["id"]] = (session["id"], claims["attachmentId"])
         return result
+
+    @property
+    def dialog_screenshot_available(self):
+        return (getattr(self.phone_apps, 'has_screenshot_api', False) is True
+                and callable(getattr(getattr(self.runtime, 'inputs', None), 'trigger_screenshot', None)))
+
+    def dialog_screenshot(self, session: dict, grant: str, observation_id: str) -> dict:
+        """A native capture sends input. Only its own short grant can start it."""
+        from device.hardware.ios_agent.hid_client import input_scope
+        session = session_identity(session)
+        admission = lambda: self._admit(session, grant, 'dialog-screenshot')
+        claims = admission()
+        scope = claims['dialogScreenshot']
+        if (not self.dialog_screenshot_available or not isinstance(scope, dict)
+                or set(scope) != {'observationId', 'phoneId'} or scope['observationId'] != observation_id
+                or not isinstance(scope['phoneId'], str) or not re.fullmatch(r'[0-9a-f]{64}', scope['phoneId'])):
+            raise GrantDenied("Invalid screenshot permission")
+        owner = (session['id'], claims['attachmentId'])
+        with self._lock:
+            if self._observations.get(observation_id) != owner:
+                raise GrantDenied("Screenshot needs a current screen from this task")
+            del self._observations[observation_id]
+        token = input_scope.set({"expiresAt": claims['exp'], "cancelFile": str(self._cancel_path(session['id']))})
+        try:
+            result = self.runtime.dialog_screenshot(observation_id, self.phone_apps, scope['phoneId'], admission)
+            admission()
+            with self._lock:
+                self._observations[result['id']] = owner
+            return result
+        finally:
+            input_scope.reset(token)
 
     def apps(self, session: dict, grant: str, with_icons=False, known_icon_ids=()) -> dict:
         """The attached phone's app list and Home Screen layout. Read-only: no screen and no input."""

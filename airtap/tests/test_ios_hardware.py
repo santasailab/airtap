@@ -5,6 +5,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+from airtap.hardware.ios_agent.hid_client import expected_attachment
+from airtap.hardware.ios_agent.identity import HardwareUnavailable
 from airtap.hardware.ios_agent.pointer import Calibration, DISC_FRAME_PX, Pointer, PointerResult, PointerUnverified
 from airtap.hardware.ios_agent.vision import moved_discs, pointer_pair
 from airtap.charger.adapters import Frame, InputNotSent, SimulatedPhone
@@ -20,6 +22,15 @@ def action(kind="tap", **values):
                   text=None, key=None, milliseconds=None)
     result.update(values or (dict(x=10, y=20) if kind == "tap" else {}))
     return result
+
+
+def jpeg_frame(fill, size=(120, 260)):
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", size, fill).save(buf, format="JPEG")
+    return Frame(*size, image=buf.getvalue(), mime_type="image/jpeg", attachment_id="attachment-1")
 
 
 class HardwareAdapterTests(unittest.TestCase):
@@ -53,6 +64,70 @@ class HardwareAdapterTests(unittest.TestCase):
         self.source.encode.assert_not_called()
         self.assertEqual(frame.attachment_id, "attachment-1")
         self.assertNotIn("attachment_id", frame.content())
+
+    def screenshot_reference(self):
+        frame = jpeg_frame((30, 30, 30))
+        self.source.width, self.source.height, self.source.jpeg = frame.width, frame.height, frame.image
+        return self.adapter.capture()
+
+    def test_screenshot_sends_one_fixed_shortcut_on_the_same_screen_and_attachment(self):
+        reference = self.screenshot_reference()
+        self.source.jpeg = jpeg_frame((32, 32, 32)).image  # small codec changes on an otherwise still screen
+        events = []
+
+        async def hid(command, **options):
+            events.append((command, options, expected_attachment.get()))
+            return self.hid.return_value
+
+        self.adapter.hid_call = hid
+        self.adapter.trigger_screenshot(reference, lambda: events.append("admitted"))
+        self.assertEqual(events, [("status", {}, None), "admitted", ("key", {"combo": "cmd+shift+3"}, "attachment-1")])
+        self.assertIsNone(expected_attachment.get())
+
+    @patch.dict(os.environ, {"AIRTAP_SCREEN_GUARD": "off"})
+    def test_screenshot_always_requires_the_same_readable_live_usb_picture(self):
+        reference = self.screenshot_reference()
+        for current in (jpeg_frame((200, 200, 200)), jpeg_frame((30, 30, 30), (260, 120)),
+                        Frame(120, 260, image=b"corrupt")):
+            self.source.width, self.source.height = current.width, current.height
+            self.source.jpeg = current.image
+            with self.assertRaises(HardwareUnavailable):
+                self.adapter.trigger_screenshot(reference, Mock())
+        self.assertTrue(all(call.args == ("status",) for call in self.hid.await_args_list))
+
+    def test_screenshot_refuses_disabled_paused_or_other_phone_input(self):
+        reference = self.screenshot_reference()
+        for enabled, paused, peer in ((False, False, self.adapter.expected_peer),
+                                      (True, True, self.adapter.expected_peer), (True, False, "00:11:22:33:44:55")):
+            self.adapter.input_enabled = enabled
+            self.hid.return_value.update(paused=paused, peer=peer)
+            with self.assertRaises(HardwareUnavailable):
+                self.adapter.trigger_screenshot(reference, Mock())
+        self.assertTrue(all(call.args == ("status",) for call in self.hid.await_args_list))
+
+    def test_screenshot_stops_if_permission_attachment_or_frame_expires_while_waiting(self):
+        reference = self.screenshot_reference()
+
+        def replug():
+            self.guard.attachment_id = lambda: "attachment-2"
+
+        with self.assertRaises(PermissionError):
+            self.adapter.trigger_screenshot(reference, Mock(side_effect=PermissionError))
+        with patch.object(self.adapter, "clock", side_effect=[1000.5, 1010]), self.assertRaises(HardwareUnavailable):
+            self.adapter.trigger_screenshot(reference, Mock())
+        with self.assertRaises(HardwareUnavailable):
+            self.adapter.trigger_screenshot(reference, replug)
+        with self.assertRaises(HardwareUnavailable):
+            self.adapter.trigger_screenshot(reference, Mock())
+        self.assertTrue(all(call.args == ("status",) for call in self.hid.await_args_list))
+
+    def test_uncertain_screenshot_is_not_retried_and_releases_attachment(self):
+        reference = self.screenshot_reference()
+        self.hid.side_effect = [self.hid.return_value, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            self.adapter.trigger_screenshot(reference, Mock())
+        self.assertEqual([call.args[0] for call in self.hid.await_args_list], ["status", "key"])
+        self.assertIsNone(expected_attachment.get())
 
     def test_authorized_keepalive_renews_mirroring_without_waiting_for_a_frame(self):
         request_capture = Mock()
@@ -393,14 +468,6 @@ class HardwareAdapterTests(unittest.TestCase):
             self.assertLessEqual(abs(dy), 2532 * 0.6 + 0.001, direction)
 
     def test_zoom_pan_warning_logs_only_on_full_frame_unpressed_shift(self):
-        import io
-        from PIL import Image
-
-        def jpeg_frame(fill):
-            buf = io.BytesIO()
-            Image.new("RGB", (120, 260), fill).save(buf, format="JPEG")
-            return Frame(120, 260, image=buf.getvalue(), mime_type="image/jpeg", attachment_id="attachment-1")
-
         before = jpeg_frame((30, 30, 30))
         same = jpeg_frame((32, 32, 32))
         panned = jpeg_frame((220, 220, 220))

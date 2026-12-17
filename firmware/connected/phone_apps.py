@@ -1,8 +1,7 @@
-"""Read the attached iPhone's app list and Home Screen layout over its trusted USB link.
+"""Read the attached iPhone over its trusted USB link.
 
-Nothing is shown on, typed into or captured from the screen. The phone answers through the same
-libimobiledevice library the setup checks already use (installation_proxy and springboardservices),
-so this ships with the runtime and needs no new operating-system package.
+App inventory never uses the screen. Only capture_png requests a screenshot, through the
+caller's authorized trigger. All reads use the libimobiledevice library installed for setup.
 """
 
 import base64
@@ -12,12 +11,21 @@ import hashlib
 import io
 from .document_checklists import checklist, protected_text
 import plistlib
+import queue
+import re
+import threading
 import time
+from typing import Callable
 import unicodedata
 
 MAX_APPS = 600
 MAX_NAME = 120
 LABEL = b'supercharger-apps'
+_SCREENSHOT_SETUP_SECONDS = 2
+_SCREENSHOT_WAIT_SECONDS = 5
+_SCREENSHOT_POLL_SECONDS = 0.1
+_SCREENSHOT_MAX_BYTES = 16 * 1024 * 1024
+_SCREENSHOT_LOCK = threading.Lock()
 
 
 class AppsUnavailable(RuntimeError):
@@ -138,24 +146,32 @@ class PhoneApps:
             'house_arrest_send_command': [vp, cp, cp],
             'house_arrest_get_result': [vp, pointer(vp)],
             'afc_client_new_from_house_arrest_client': [vp, pointer(vp)],
+        }
+        directory_abi = {
             'afc_client_free': [vp],
             'afc_read_directory': [vp, cp, pointer(pointer(cp))],
             'afc_dictionary_free': [pointer(cp)],
         }
-        checklist_abi = {
+        read_abi = {
             'afc_get_file_info': [vp, cp, pointer(pointer(cp))],
             'afc_file_open': [vp, cp, ctypes.c_int, pointer(ctypes.c_uint64)],
             'afc_file_read': [vp, ctypes.c_uint64, vp, ctypes.c_uint32, pointer(ctypes.c_uint32)],
             'afc_file_close': [vp, ctypes.c_uint64],
         }
-        self.has_document_api = all(getattr(self.im, name, None) is not None for name in document_abi)
-        self.has_checklist_api = all(getattr(self.im, name, None) is not None for name in checklist_abi)
-        for signatures, supported in ((document_abi, self.has_document_api), (checklist_abi, self.has_checklist_api)):
-            if supported:
-                for name, args in signatures.items():
-                    function = getattr(self.im, name)
-                    function.argtypes = args
-                    function.restype = ctypes.c_int
+
+        def bind(signatures):
+            for name, args in signatures.items():
+                function = getattr(self.im, name, None)
+                if function is None:
+                    return False
+                function.argtypes = args
+                function.restype = ctypes.c_int
+            return True
+
+        directories = bind(directory_abi)
+        self.has_document_api = directories and bind(document_abi)
+        self.has_checklist_api = directories and bind(read_abi)
+        self.has_screenshot_api = self.has_checklist_api and bind({'afc_client_new': [vp, vp, pointer(vp)]})
 
         self._icon_device = None
         self._icons = {}
@@ -288,46 +304,205 @@ class PhoneApps:
 
     def _checklist(self, afc, title, check):
         # Within the VendDocuments sandbox only. No server-supplied paths, links, recursion or writes.
-        im = self.im
         path = b'/Documents/' + title.encode('utf-8')
+        stat = self._afc_info(afc, path, check)
+        data = self._afc_read(afc, path, stat, 16384, check)
+        return checklist(title, data) if data is not None else None
 
-        def attributes():
-            values = ctypes.POINTER(ctypes.c_char_p)()
-            check()
-            if im.afc_get_file_info(afc, path, ctypes.byref(values)) or not values:
-                return {}
+    def capture_png(self, phone_id: str, trigger: Callable[[], None], check=lambda: None) -> bytes:
+        """Take one screenshot after the trusted USB reader is ready. Never reuse an existing picture.
+
+        Native AFC calls can stall on disconnect. One daemon may wait on USB, but only the caller
+        can send input, authorize a read or release the result. A late reply cannot trigger anything.
+        """
+        if not self.has_screenshot_api or not isinstance(phone_id, str) or not re.fullmatch('[a-f0-9]{64}', phone_id):
+            raise AppsUnavailable('Screenshot unavailable')
+        check()
+        replies = queue.Queue()
+        proceed, cancelled = threading.Event(), threading.Event()
+        started = 0
+
+        def active():
+            if cancelled.is_set() or time.monotonic() >= deadline:
+                raise AppsUnavailable('Screenshot cancelled')
+
+        def request(step):
+            active()
+            replies.put(step)
+            proceed.wait()
+            proceed.clear()
+            active()
+            return started
+
+        def collect():
+            result = None
             try:
-                result = {}
-                for i in range(0, 128, 2):
-                    key = values[i]
-                    if key is None:
-                        return result
-                    if values[i + 1] is None:
-                        break
-                    if key in (b'st_ifmt', b'st_size', b'st_ino', b'st_nlink', b'st_mtime', b'st_birthtime', b'LinkTarget'):
-                        result[key] = values[i + 1]
-                return {}
+                with self._trusted_phone(phone_id) as (device, client, _, opened):
+                    active()
+                    service = self._service(device, client, b'com.apple.afc', opened)
+                    afc = ctypes.c_void_p()
+                    if self.im.afc_client_new(device, service, ctypes.byref(afc)) or not afc:
+                        raise AppsUnavailable('Screenshot unavailable')
+                    opened.append((self.im.afc_client_free, afc))
+                    result = self._screenshot(afc, active, request, cancelled)
+            except Exception:
+                # No file names, phone identifiers or USB errors reach a log or the caller.
+                result = None
             finally:
-                im.afc_dictionary_free(values)
+                _SCREENSHOT_LOCK.release()
+                replies.put(result)
 
-        stat = attributes()
+        deadline = time.monotonic() + _SCREENSHOT_SETUP_SECONDS
+        worker = threading.Thread(target=collect, daemon=True)
+        if not _SCREENSHOT_LOCK.acquire(blocking=False):
+            raise AppsUnavailable('Screenshot busy')
+        try:
+            worker.start()
+        except Exception:
+            _SCREENSHOT_LOCK.release()
+            raise
+        try:
+            while time.monotonic() < deadline:
+                try:
+                    reply = replies.get(timeout=0.05)
+                except queue.Empty:
+                    check()
+                    continue
+                check()
+                if time.monotonic() >= deadline:
+                    break
+                if reply == 'trigger' and not started:
+                    started = time.time_ns()
+                    trigger()
+                    deadline = time.monotonic() + _SCREENSHOT_WAIT_SECONDS
+                    check()
+                elif reply != 'read':
+                    if isinstance(reply, bytes) and started:
+                        return reply
+                    raise AppsUnavailable('Screenshot unavailable')
+                proceed.set()
+            raise AppsUnavailable('Screenshot timed out')
+        finally:
+            cancelled.set()
+            proceed.set()
+            worker.join(timeout=0.05)
+
+    def _screenshot(self, afc, active, request, cancelled):
+        """Watch only the two most recently changed DCIM folders and a possible new one."""
+        def names(path, limit):
+            active()
+            items = ctypes.POINTER(ctypes.c_char_p)()
+            if self.im.afc_read_directory(afc, path, ctypes.byref(items)) or not items:
+                raise AppsUnavailable('Screenshot directory unavailable')
+            try:
+                result = set()
+                for i in range(limit + 1):
+                    name = items[i]
+                    if name is None:
+                        return result
+                    if not name.startswith(b'.'):
+                        result.add(name)
+                raise AppsUnavailable('Screenshot directory too large')
+            finally:
+                self.im.afc_dictionary_free(items)
+
+        def folders():
+            entries = names(b'/DCIM', 1024)
+            found = {b'/DCIM/' + name for name in entries
+                     if re.fullmatch(rb'[0-9]{3}APPLE|[0-9]{6}_[A-Za-z0-9_]', name)}
+            if entries and not found:
+                raise AppsUnavailable('Unknown screenshot directory')
+            return found
+
+        def modified(folder):
+            stat = self._afc_info(afc, folder, active)
+            if stat.get(b'st_ifmt') != b'S_IFDIR' or b'LinkTarget' in stat:
+                raise AppsUnavailable('Invalid screenshot directory')
+            return int(stat[b'st_mtime'])
+
+        def files(directories):
+            return {(folder, name) for folder in directories for name in names(folder, 20_000)}
+
+        original = folders()
+        recent = set(sorted(original, key=lambda folder: (modified(folder), folder), reverse=True)[:2])
+        before = files(recent)
+        started = request('trigger')
+
+        def candidate():
+            current = folders()
+            new = current - original
+            if not original <= current or len(new) > 1:
+                raise AppsUnavailable('Screenshot folder changed')
+            for directory in new | recent:
+                modified(directory)  # Reject symlinks before listing a folder, including a rollover.
+            added = files(recent | new) - before
+            if not added:
+                return None
+            if len(added) != 1:
+                raise AppsUnavailable('Ambiguous screenshot')
+            folder, name = added.pop()
+            if not re.fullmatch(rb'IMG_[0-9]{4,6}\.PNG', name, re.IGNORECASE):
+                raise AppsUnavailable('Unexpected media')
+            path = folder + b'/' + name
+            stat = self._afc_info(afc, path, active)
+            # AFC timestamps are nanoseconds. Allow small differences between the phone and Pi clocks.
+            if not started - 2_000_000_000 <= int(stat[b'st_mtime']) <= time.time_ns() + 2_000_000_000:
+                raise AppsUnavailable('Stale screenshot')
+            return path, stat
+
+        previous = None
+        while not cancelled.wait(_SCREENSHOT_POLL_SECONDS):
+            found = candidate()
+            if previous and (not found or found[0] != previous[0]):
+                raise AppsUnavailable('Screenshot changed')
+            if found and found == previous and found[1].get(b'st_size') != b'0':
+                request('read')  # Recheck authorization on the caller before opening anything.
+                if candidate() != found:
+                    raise AppsUnavailable('Screenshot changed')
+                data = self._afc_read(afc, *found, _SCREENSHOT_MAX_BYTES, active)
+                if data and data.startswith(b'\x89PNG\r\n\x1a\n') and candidate() == found:
+                    return data  # The caller validates the decoded image against the live display.
+                raise AppsUnavailable('Invalid screenshot')
+            previous = found
+
+    def _afc_info(self, afc, path, check):
+        values = ctypes.POINTER(ctypes.c_char_p)()
+        check()
+        if self.im.afc_get_file_info(afc, path, ctypes.byref(values)) or not values:
+            return {}
+        try:
+            result = {}
+            for i in range(0, 128, 2):
+                key = values[i]
+                if key is None:
+                    return result
+                if values[i + 1] is None:
+                    break
+                if key in (b'st_ifmt', b'st_size', b'st_ino', b'st_nlink', b'st_mtime', b'st_birthtime', b'LinkTarget'):
+                    result[key] = values[i + 1]
+            return {}
+        finally:
+            self.im.afc_dictionary_free(values)
+
+    def _afc_read(self, afc, path, stat, limit, check):
+        im = self.im
         size = stat.get(b'st_size', b'')
         if (stat.get(b'st_ifmt') != b'S_IFREG' or b'LinkTarget' in stat or stat.get(b'st_nlink', b'1') != b'1'
-                or not size.isdigit() or len(size) > 5 or int(size) > 16384):
+                or not size.isdigit() or len(size) > len(str(limit)) or int(size) > limit):
             return None
         handle = ctypes.c_uint64()
         check()
         if im.afc_file_open(afc, path, 1, ctypes.byref(handle)) or not handle.value:  # AFC_FOPEN_RDONLY
             return None
         try:
-            if attributes() != stat:
+            if self._afc_info(afc, path, check) != stat:
                 return None
             # Reading one byte past the listed size also detects a growing file. AFC may return short reads.
             size = int(size)
             data = bytearray()
             while len(data) <= size:
                 check()
-                buffer = ctypes.create_string_buffer(size + 1 - len(data))
+                buffer = ctypes.create_string_buffer(min(256 * 1024, size + 1 - len(data)))
                 count = ctypes.c_uint32()
                 code = im.afc_file_read(afc, handle, buffer, len(buffer), ctypes.byref(count))
                 if code == 14 and not count.value:  # AFC_E_END_OF_DATA on some device versions.
@@ -337,10 +512,10 @@ class PhoneApps:
                 if not count.value:
                     break
                 data.extend(buffer.raw[:count.value])
-            if len(data) != size or attributes() != stat:
+            if len(data) != size or self._afc_info(afc, path, check) != stat:
                 return None
             check()
-            return checklist(title, data)
+            return bytes(data)
         finally:
             im.afc_file_close(afc, handle)
 

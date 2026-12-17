@@ -1,6 +1,7 @@
 """Validate actions and journal dispatch before an external input adapter runs."""
 
 import hashlib
+import io
 import json
 import logging
 import math
@@ -68,6 +69,46 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
+def _dialog_picture(png: bytes, shared: Frame) -> bytes:
+    """Validate the new file against the same phone's live display, then drop all metadata.
+
+    The center can contain an entire missing sheet. Compare the exposed margins
+    instead. Size alone cannot distinguish an unrelated new PNG from this phone.
+    """
+    import numpy as np
+    from PIL import Image
+    from .screen_comparison import MAX_IMAGE_PIXELS
+    error = InvalidRequest("The screenshot did not match the shared screen")
+    with Image.open(io.BytesIO(png), formats=['PNG']) as image:
+        if (image.size != (shared.width, shared.height) or image.width * image.height > MAX_IMAGE_PIXELS
+                or image.mode not in ('RGB', 'RGBA') or image.n_frames != 1 or image.getexif().get(274, 1) != 1):
+            raise error
+        image.load()
+        if image.mode == 'RGBA' and image.getchannel('A').getextrema() != (255, 255):
+            raise error
+        pixels = image.convert('RGB')
+        pixels.info.clear()
+        # The outer 5% is normally outside the iOS permission sheet. Allow
+        # differences around the pointer, live status indicators and USB codec.
+        def border(source):
+            small = np.array(source.resize((100, 200)), dtype=np.int16)
+            return np.concatenate([small[:10].reshape(-1, 3), small[-10:].reshape(-1, 3),
+                                   small[10:-10, :5].reshape(-1, 3), small[10:-10, -5:].reshape(-1, 3)])
+
+        with Image.open(io.BytesIO(shared.image)) as mirrored:
+            if mirrored.size != pixels.size:
+                raise error
+            before, after = border(mirrored.convert('RGB')), border(pixels)
+        if (np.abs(before - after).max(axis=1) > 32).mean() > 0.08:
+            raise error
+        # Keep the original pixel grid for the existing coordinate conversion.
+        result = io.BytesIO()
+        pixels.save(result, format='JPEG', quality=92)
+        if result.tell() > 4 * 1024 * 1024:
+            raise error
+        return result.getvalue()
+
+
 def _with_opening_measurements(frame, earlier):
     if (frame.width, frame.height) != (earlier.width, earlier.height):
         return frame
@@ -96,6 +137,7 @@ class DeviceRuntime:
         self._latest_frame: Optional[Frame] = None
         self._latest_attachment: Optional[str] = None
         self._latest_moving = False
+        self._latest_is_screenshot = False
         self._unlock_reference = None
         self._unlock_confirmation = None
         self._unlock_retry_entry = None
@@ -140,6 +182,7 @@ class DeviceRuntime:
 
     def _clear_observation(self) -> None:
         self._latest_moving = False
+        self._latest_is_screenshot = False
         self._latest = None
         self._latest_at = None
         self._latest_frame = None
@@ -420,6 +463,45 @@ class DeviceRuntime:
                 self._latest_attachment = frame.attachment_id
             return json.loads(json.dumps(observation))
 
+    def dialog_screenshot(self, observation_id, phone_apps, phone_id, admission):
+        """Consume one ordinary observation. Never make the saved PNG the live guard frame."""
+        with self._mutex:
+            claims = admission()
+            frame, observed_at = self._latest_frame, self._latest_at
+            if (self._latest is None or self._latest['id'] != observation_id or self._latest_is_screenshot
+                    or self._private_session is not None or self._latest.get('withheld')
+                    or not frame or not frame.image or frame.attachment_id != claims['attachmentId']
+                    or not 0 <= self.clock() - observed_at <= self.max_observation_age):
+                raise InvalidRequest("A screenshot requires the current visible screen")
+            self._clear_observation()
+            self.clear_unlock_reference()
+            started = time.monotonic()
+            captured = None
+
+            def trigger():
+                nonlocal captured
+                admission()
+                if captured is not None or not 0 <= self.clock() - observed_at <= self.max_observation_age:
+                    raise InvalidRequest("Screenshot no longer available")
+                captured = self.clock()
+                self.inputs.trigger_screenshot(frame, admission)
+
+            png = phone_apps.capture_png(phone_id, trigger, admission)
+            if captured is None:
+                raise InvalidRequest("Screenshot was not triggered")
+            pixels = _dialog_picture(png, frame)
+            admission()
+            total = _elapsed_ms(started, time.monotonic())
+            observation = dict(Frame(frame.width, frame.height, pixels, 'image/jpeg').content(),
+                               id=str(uuid.uuid4()),
+                               capturedAt=datetime.fromtimestamp(captured, timezone.utc).isoformat().replace('+00:00', 'Z'),
+                               timing=dict(captureMs=total, settleMs=0, framesCompared=0, totalMs=total))
+            self._latest = observation
+            self._latest_at = captured
+            self._latest_frame, self._latest_attachment = frame, frame.attachment_id
+            self._latest_is_screenshot = True
+            return observation
+
     def unlock(self, passcode: str, *, admission=None) -> None:
         raise InvalidRequest("Prepare and verify the passcode-entry screen before unlocking")
 
@@ -640,11 +722,17 @@ class DeviceRuntime:
                 return json.loads(existing[1])
             if self._latest is None or self._latest["id"] != command["expectedObservationId"]:
                 return self._receipt(command_id, "rejected", "Capture a fresh observation before sending this action", build_timing())
-            age = self.clock() - self._latest_at
-            if age < 0 or age > self.max_observation_age:
+            # A screenshot permits one tap for at most 30 seconds. A thumbnail
+            # or a clock tick can change the mirror before that tap, so use the
+            # same optional screen comparison as for every other tap.
+            max_age = min(30, self.max_observation_age) if self._latest_is_screenshot else self.max_observation_age
+            if not 0 <= self.clock() - self._latest_at <= max_age:
                 self._clear_observation()
                 return self._receipt(command_id, "rejected", "Observation expired; capture a fresh observation", build_timing())
             action = command["action"]
+            if self._latest_is_screenshot and (action['kind'] != 'tap' or command.get('then')):
+                self._clear_observation()
+                return self._receipt(command_id, "rejected", "Only one prompt tap on a recent screenshot is allowed", build_timing())
             if action["kind"] == "tap" and not (0 <= action["x"] < self._latest["width"] and 0 <= action["y"] < self._latest["height"]):
                 return self._receipt(command_id, "rejected", "Tap is outside the observed screen", build_timing())
             if action["kind"] == "drag" and any(
@@ -679,7 +767,7 @@ class DeviceRuntime:
             animated_gesture = self._latest_moving and action["kind"] in ("tap", "scroll", "drag")
             if (action["kind"] != "wait" and screen_check and not self._confirm_screen(
                     current, admission, region, home=home, animated_gesture=animated_gesture, navigation_only=navigation_only)
-                    or not 0 <= self.clock() - self._latest_at <= self.max_observation_age):
+                    or not 0 <= self.clock() - self._latest_at <= max_age):
                 guard_ms = _elapsed_ms(guard_started, time.monotonic())
                 self._clear_observation()
                 return self._receipt(command_id, "rejected", "Screen changed; capture a fresh observation", build_timing(guard_ms=guard_ms))

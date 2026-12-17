@@ -45,6 +45,31 @@ FIRST_LOOK_SECONDS = 8
 # addresses keeps the cable network unused; joining the phone's hotspot over Wi-Fi still works.
 PHONE_CABLE_NETWORK = "SuperCharger iPhone cable"
 PHONE_CABLE_NETWORK_UUID = str(uuid.uuid5(uuid.NAMESPACE_URL, "supercharger:iphone-cable-network"))
+# With an iPad on the cable and no Ethernet, setup reported Ethernet. The likely cause, not yet confirmed on a
+# charger, is a USB network that a driver other than ipheth takes (such as cdc_ncm). Any network whose USB device
+# is made by Apple is treated as the phone or tablet on the cable, whatever driver took it.
+SYS_CLASS_NET = Path("/sys/class/net")
+APPLE_USB_VENDOR = "05ac"
+
+
+def apple_usb_interface(name) -> bool:
+    """True when the network interface `name` is a USB device made by Apple (an iPhone or iPad on the cable)."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,15}", name):
+        return False
+    try:
+        node = (SYS_CLASS_NET / name / "device").resolve(strict=True)
+    except OSError:
+        return False
+    for _ in range(8):  # interface -> USB interface -> USB device, plus hubs
+        try:
+            if (node / "idVendor").read_text().strip().lower() == APPLE_USB_VENDOR:
+                return True
+        except OSError:
+            pass
+        if node.parent == node:
+            break
+        node = node.parent
+    return False
 
 
 def scan_security(flags, wpa, rsn, mode):
@@ -116,7 +141,7 @@ class NetworkManagerWiFi:
         }])
 
     async def ethernet_link_state(self) -> str:
-        """Inspect physical Ethernet devices via NetworkManager, excluding iPhone USB (`ipheth`).
+        """Inspect physical Ethernet devices via NetworkManager, excluding an iPhone or iPad on the USB cable.
 
         Returns `"connected"` when an 802.3 Ethernet interface is activated, `"carrier"` when a
         physical link is detected while waiting on DHCP, or `"unplugged"` otherwise.
@@ -135,6 +160,12 @@ class NetworkManagerWiFi:
                 except SetupError:
                     driver = None
                 if driver == "ipheth":
+                    continue
+                try:
+                    interface = await self.property(path, DEVICE, "Interface")
+                except SetupError:
+                    interface = None
+                if apple_usb_interface(interface):
                     continue
                 if await self.property(path, DEVICE, "State") == NM_DEVICE_STATE_ACTIVATED:
                     return "connected"

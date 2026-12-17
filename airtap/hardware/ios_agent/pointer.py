@@ -116,6 +116,9 @@ class PointerUnverified(Exception):
 
 
 DISC_FRAME_PX = 22  # pointer disc diameter in a 498 px wide frame (same as vision.DISC_PX)
+# An iPad's pointer against its short side, as a share of an iPhone's: ~390 pt over ~820 pt. Not yet measured on an
+# iPad; calibration measures the real size once it has seen the pointer at all.
+IPAD_DISC_SHARE = 0.5
 
 
 def attached_phone() -> str | None:
@@ -336,7 +339,7 @@ class Pointer:
         h, w = g0.shape
         # The disc that was sitting in a corner tells which corner the raw push ends in.
         best = None
-        for x, y, _ in moved_discs(g0, g1, disc=self._disc()):
+        for x, y, _ in moved_discs(g0, g1, disc=self._measuring_disc or self._disc()):
             ex, ey = min(x, w - x), min(y, h - y)
             if max(ex, ey) < 0.12 * min(h, w) and (best is None or ex + ey < best[0]):
                 best = (ex + ey, x > w / 2, y > h / 2)
@@ -788,10 +791,17 @@ class Pointer:
         _ = self.cal  # make sure the state belongs to the phone that is attached
         cal = Calibration.generic(w, h, phone or "")
         cal.gains, cal.created, cal.measured = {}, time.time(), True
-        await self.detect_orientation()
-        self._measuring_disc = None
         short = min(w, h)
-        probe = await self._corner_probe() or await self._corner_probe()
+        probe = None
+        # The pointer is about the same size in points on every device, so on an iPad, whose short side has about
+        # twice an iPhone's points, it covers half the share of the picture an iPhone's does. Look for the usual
+        # size first, then for half of it; the size found is measured and kept, so later moves use the real one.
+        for hint in (None, IPAD_DISC_SHARE * DISC_FRAME_PX * short / 498):
+            self._measuring_disc = hint
+            await self.detect_orientation()
+            probe = await self._corner_probe() or await self._corner_probe()
+            if probe:
+                break
         if probe and self._measuring_disc and abs(self._measuring_disc / (DISC_FRAME_PX * short / 498) - 1) > 0.25:
             probe = await self._corner_probe() or probe  # again, now looking for a disc of the right size
         if probe is None:

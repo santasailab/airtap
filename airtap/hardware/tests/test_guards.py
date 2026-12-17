@@ -233,6 +233,35 @@ class PointerGuardTests(unittest.IsolatedAsyncioTestCase):
                 fine = want[0] * 11.3 / 317.5 if fine_seen else cal["gains"]["4"] / 4.65  # unseen: from the medium step
                 self.assertAlmostEqual(cal["gains"]["1"], fine, places=3)
 
+    async def test_an_ipad_pointer_half_the_expected_size_is_still_found(self):
+        # An iPad Air mirrors at about 1640 x 2360: an iPhone-sized guess looks for a disc of about 72 px, but the
+        # pointer is about the same size in points as an iPhone's, so it is nearer 38 px and the probe never sees it.
+        with tempfile.TemporaryDirectory() as folder:
+            ptr, looked_for = Pointer(), []
+
+            async def corner_probe():
+                looked_for.append(ptr._measuring_disc)
+                if ptr._measuring_disc is None or ptr._measuring_disc > 50:
+                    return None
+                ptr._measuring_disc = 38.0
+                return (40.0, 2320.0), (40.0 + 4 * 120, 2320.0 - 4 * 120)
+
+            async def measure(axis, sign, step, n):
+                return n * 120.0 * {16: 1, 4: 0.16, 1: 0.035}[step]
+
+            ptr._corner_probe, ptr._measure = corner_probe, measure
+            ptr._stream, ptr.detect_orientation = AsyncMock(), AsyncMock(return_value=False)
+            with patch("airtap.hardware.ios_agent.pointer.latest_frame",
+                       return_value=SimpleNamespace(width=1640, height=2360)), \
+                    patch("airtap.hardware.ios_agent.pointer.attached_phone", return_value="IPAD"), \
+                    patch("airtap.hardware.ios_agent.pointer.cal_path",
+                          return_value=str(Path(folder) / "pointer-IPAD.json")):
+                cal = await ptr.calibrate()
+            self.assertEqual(cal["disc"], 38.0, "the size it found is kept for later moves")
+            self.assertEqual(looked_for[:2], [None, None], "the usual size is tried first")
+            self.assertAlmostEqual(looked_for[2], 0.5 * 22 * 1640 / 498, places=3)
+            self.assertEqual(ptr.detect_orientation.await_count, 2, "orientation is looked at again with the new size")
+
     async def test_a_long_run_that_wanders_off_its_line_is_still_measured(self):
         # A test iPhone, 1-count runs along the bottom edge: the pointer ended 26 and 20 px off the
         # line it was sent along, both were set aside, and calibration fell back to 16-count speed / 66 (4.83, not 11.5).

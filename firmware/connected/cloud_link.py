@@ -57,19 +57,14 @@ FORGET_RETRY_SECONDS = 60.0
 def _firmware_version(module_file):
     # launch.py starts verified code from its immutable release directory.
     # Never consult the movable current symlink or a backend desired version.
-    # The version is the release name without "pi-": the commit, and "-e" for its encrypted copy, so the
-    # backend can tell a promoted encrypted build from the readable build of the same commit.
     release = Path(module_file).parent.parent.parent
     try:
-        manifest = json.loads((release / 'manifest.json').read_text())
-        revision, name = manifest['sourceRevision'], manifest.get('release')
-        if not isinstance(revision, str) or not re.fullmatch(r'[0-9a-f]{40}', revision):
-            return 'development'
-        return name[3:] if name == 'pi-' + revision + '-e' else revision
+        revision = json.loads((release / 'manifest.json').read_text())['sourceRevision']
+        return revision if isinstance(revision, str) and re.fullmatch(r'[0-9a-f]{40}', revision) else 'development'
     except PermissionError:
         # Older extractors wrote this public file as root-only under umask 077.
         # This compatibility case is restricted to an already loaded immutable tree.
-        match = re.fullmatch(r'pi-([0-9a-f]{40}(?:-e)?)', release.name)
+        match = re.fullmatch(r'pi-([0-9a-f]{40})', release.name)
         return match.group(1) if match and not release.is_symlink() else 'development'
     except (OSError, ValueError, KeyError, TypeError):
         return 'development'

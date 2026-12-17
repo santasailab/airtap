@@ -19,6 +19,28 @@ class OfficialRuntime(unittest.TestCase):
             return subprocess.run([sys.executable, '-B', '-c', code], cwd=folder, check=True,
                                   capture_output=True, text=True).stdout.strip()
 
+    def test_connect_reports_the_commit_and_requires_a_standard_release_directory_for_fallback(self):
+        with tempfile.TemporaryDirectory() as folder:
+            export(Path(folder))
+            subprocess.run([sys.executable, '-B', '-c', """
+import json
+from pathlib import Path
+from unittest.mock import patch
+from device.supercharger_device.cloud_link import _firmware_version
+
+sha = 'a' * 40
+module = Path('device/supercharger_device/cloud_link.py').resolve()
+for version in (sha, sha[:7], sha + '-extra', None):
+    Path('manifest.json').write_text(json.dumps({'sourceRevision': version}))
+    assert _firmware_version(module) == (sha if version == sha else 'development')
+
+with patch.object(Path, 'read_text', side_effect=PermissionError()):
+    release = Path('pi-' + sha)
+    assert _firmware_version(release / 'device/supercharger_device/cloud_link.py') == sha
+    alternate = Path('pi-' + sha + '-e')
+    assert _firmware_version(alternate / 'device/supercharger_device/cloud_link.py') == 'development'
+"""], cwd=folder, check=True)
+
     def test_setup_page_names_the_signed_build(self):
         # A signed image has no VERSION file: the release folder holds the package and its manifest.
         self.assertEqual(self.page_version('{"release":"pi-abc","sequence":201}'), 'build 201')

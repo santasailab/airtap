@@ -85,6 +85,28 @@ Raspberry Pi OS keeps the journal in memory, so a power cut erases it. These sma
 | `/var/log/airtap/hid.log` | The Bluetooth keyboard service's log. |
 | `/var/log/airtap/crash.log` | A Python trace if the MCP service crashes. |
 
+### When the pointer moves but a tap has no visible effect
+
+On a dedicated test device, record the build, orientation and current behavior before restarting anything.
+Use Calculator with the display at 0. Ask for one tap on 7 and check a fresh picture for exactly 7.
+Record where the pointer landed separately. Keep the same pairing and control mode for each trial.
+
+For builds with gesture tracing, finish active work and temporarily set `Environment=IOS_AGENT_GESTURE_TRACE=1`
+under `[Service]` in a systemd override for **both** services. On a source install these are `airtap` and
+`airtap-hid`. On the signed image they are `supercharger-device` and `supercharger-hid`. Restart both,
+repeat the test, then remove just this override and restart both again. Tracing is off by default.
+
+```sh
+sudo journalctl -b -u airtap-hid -u supercharger-hid -o cat --grep='Gesture tag='
+```
+
+Each tag combines tap, scroll or drag with the first 16 hex digits of SHA-256 of the UTF-8 command ID.
+Follow one tag in order using the Pi's monotonic milliseconds. A portrait tap normally shows
+`absolute_sent` once or twice, then `down_sent` and `up_sent`. Relative moves show `motion_finished`.
+These lines show how far the driver got. Only the display confirms the result. A `request_failed`,
+`down_failed` or `up_failed` can follow partial input. Inspect the screen before deciding what to do next.
+The HID log can retain these traces. Share only the relevant trace lines after checking them for private details.
+
 ## Reporting a problem
 
 Include your setup type, Pi and iPhone models, iOS version, and steps to reproduce the problem. If you have terminal access, use `sudo readlink /opt/supercharger/current` on a signed card or `readlink /opt/airtap/current` on an earlier local or source install. [Which build is installed](../firmware/README.md#which-build-is-installed) gives the build number. With only the app, report its version and the setup step instead.

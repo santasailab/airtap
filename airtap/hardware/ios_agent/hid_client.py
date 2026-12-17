@@ -1,13 +1,32 @@
 """Tiny client for the HID daemon's Unix socket (used by iosctl and the MCP server)."""
 import asyncio
+from contextlib import contextmanager
 import contextvars
+import hashlib
 import json
+import os
 import re
 
 from . import paths
 
 expected_attachment = contextvars.ContextVar("expected_attachment", default=None)
 input_scope = contextvars.ContextVar("input_scope", default=None)
+_gesture_tag = contextvars.ContextVar("gesture_tag", default=None)
+
+
+@contextmanager
+def trace_gesture(command):
+    """Group the socket requests for one gesture without passing through a caller-chosen command ID."""
+    tag = None
+    if os.environ.get("IOS_AGENT_GESTURE_TRACE") == "1":
+        kind, ident = command["action"]["kind"], command.get("commandId")
+        if kind in ("tap", "scroll", "drag") and isinstance(ident, str) and ident:
+            tag = kind + "-" + hashlib.sha256(ident.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    token = _gesture_tag.set(tag)
+    try:
+        yield
+    finally:
+        _gesture_tag.reset(token)
 
 
 class HidError(Exception):
@@ -31,6 +50,8 @@ async def call(cmd: str, timeout: float = 120.0, **kwargs) -> dict:
             request["expected_attachment"] = expected_attachment.get()
         if input_scope.get() is not None:
             request["input_scope"] = dict(input_scope.get())
+        if _gesture_tag.get() and cmd in ("mouse_abs", "mouse_click", "mouse_button", "mouse_stream", "mouse_move"):
+            request["gesture_trace"] = _gesture_tag.get()
         writer.write((json.dumps(request) + "\n").encode())
         await writer.drain()
         try:

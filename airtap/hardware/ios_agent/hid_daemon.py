@@ -419,6 +419,27 @@ class Daemon:
             writer.close()
 
     async def dispatch(self, req: dict) -> dict:
+        # A socket client alone cannot turn on diagnostics or supply arbitrary log text.
+        tag, cmd = req.get("gesture_trace"), req.get("cmd")
+        if not (isinstance(tag, str) and os.environ.get("IOS_AGENT_GESTURE_TRACE") == "1"
+                and cmd in ("mouse_abs", "mouse_click", "mouse_button", "mouse_stream", "mouse_move")
+                and re.fullmatch(r"(tap|drag|scroll)-[a-f0-9]{16}", tag)):
+            return await self._guarded_dispatch(req)
+        token = self.core.gesture_tag.set(tag)
+        try:
+            response = await self._guarded_dispatch(req)
+            if cmd == "mouse_abs":
+                self.core.trace_phase("absolute_sent")
+            elif cmd in ("mouse_stream", "mouse_move"):
+                self.core.trace_phase("motion_finished")
+            return response
+        except BaseException:
+            self.core.trace_phase("request_failed")
+            raise
+        finally:
+            self.core.gesture_tag.reset(token)
+
+    async def _guarded_dispatch(self, req: dict) -> dict:
         input_commands = {"type", "key", "consumer", "mouse_move", "mouse_stream",
                           "scroll_stream", "mouse_button", "mouse_click", "scroll", "mouse_abs"}
         if req.get("cmd") not in input_commands:

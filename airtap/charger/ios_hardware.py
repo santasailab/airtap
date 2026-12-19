@@ -12,6 +12,7 @@ import re
 import time
 from dataclasses import replace
 
+from airtap.hardware.ios_agent.hid_client import trace_gesture
 from airtap.hardware.ios_agent.identity import HardwareUnavailable, StaleCapture, USBPhoneGuard
 from airtap.hardware.ios_agent.keymap import WAKE_COMBO, normalize_typing_punctuation
 from airtap.hardware.ios_agent.mirror_daemon import USB_CAPTURE_SILENT
@@ -302,7 +303,8 @@ class IOSHardware:
     def execute(self, command, observation):
         self.last_timing = None
         self.validate_execution(command, observation)
-        self._loop.run_until_complete(self._execute(command, observation))
+        with trace_gesture(command):
+            self._loop.run_until_complete(self._execute(command, observation))
 
     def trigger_screenshot(self, reference: Frame, admission) -> None:
         """Send one iPhone screenshot shortcut after USB file access is ready."""
@@ -335,7 +337,8 @@ class IOSHardware:
     def execute_run_tap(self, command, observation, current):
         self.last_timing = None
         self.validate_execution(command, observation)
-        self._loop.run_until_complete(self._execute_run_tap(command, observation, current))
+        with trace_gesture(command):
+            self._loop.run_until_complete(self._execute_run_tap(command, observation, current))
 
     def unlock(self, passcode):
         raise HardwareUnavailable("Prepare and verify the passcode-entry screen before unlocking")

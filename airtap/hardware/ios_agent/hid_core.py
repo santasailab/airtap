@@ -9,6 +9,7 @@ except all-zero "release" reports while input is paused (emergency stop).
 """
 from __future__ import annotations
 
+import contextvars
 import asyncio
 import logging
 import os
@@ -53,6 +54,7 @@ class HidCore:
     def __init__(self, estop_flag: str = paths.ESTOP_FLAG,
                  key_hold: float = 0.02, key_gap: float = 0.02, before_send=None,
                  max_hold_seconds: float = MAX_HOLD_SECONDS):
+        self.gesture_tag = contextvars.ContextVar("hid_gesture_tag", default=None)
         self.estop_flag = estop_flag
         self.key_hold = key_hold
         self.key_gap = key_gap
@@ -65,6 +67,15 @@ class HidCore:
         self.paused = os.path.exists(estop_flag)
         self.lock = asyncio.Lock()  # serialises input sequences
         self.before_send = before_send
+
+    def trace_phase(self, phase: str) -> None:
+        """Record only fixed transport milestones. An emitted report says nothing about the app's response."""
+        if tag := self.gesture_tag.get():
+            try:
+                logging.getLogger("ios-agent.hid.gesture").info(
+                    "Gesture tag=%s phase=%s mono_ms=%d", tag, phase, int(asyncio.get_running_loop().time() * 1000))
+            except Exception:  # A failed log must never interrupt a press or its cleanup.
+                pass
 
     # ------------------------------------------------------------------ link
     @property
@@ -267,11 +278,14 @@ class HidCore:
         try:
             await self._send(mouse_report(self.buttons))
         except BaseException:
+            self.trace_phase("down_failed" if down else "up_failed")
             if previous:
                 await self.release_all()
             else:
                 self.buttons = 0
             raise
+        if self.buttons != previous:
+            self.trace_phase("down_sent" if down else "up_sent")
         if self.buttons and not previous:
             self._hold_watchdog = asyncio.create_task(self._release_expired_hold())
         elif not self.buttons:

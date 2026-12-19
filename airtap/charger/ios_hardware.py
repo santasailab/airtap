@@ -853,15 +853,16 @@ class IOSHardware:
             self._clear_pointer_activity()
             raise InputNotSent(str(error) or type(error).__name__) from error
         guard_ms = max(0, int(round((self.monotonic() - guard_started) * 1000)))
-        from airtap.hardware.ios_agent.hid_client import expected_attachment
+        from airtap.hardware.ios_agent.hid_client import expected_attachment, gesture
         token = expected_attachment.set(attachment)
         hid_started = self.monotonic()
         try:
             warm = (command["action"]["kind"] == "tap" and self.absolute
                     and current.height > current.width and self._pointer_warm(attachment))
-            await self._dispatch(command["action"], current, attachment, warm_tap=warm)
-            if command["action"]["kind"] in ("tap", "scroll", "drag") and parks_pointer():
-                await self._park_pointer()
+            with gesture():
+                await self._dispatch(command["action"], current, attachment, warm_tap=warm)
+                if command["action"]["kind"] in ("tap", "scroll", "drag") and parks_pointer():
+                    await self._park_pointer()
             hid_ms = max(0, int(round((self.monotonic() - hid_started) * 1000)))
             self.last_timing = {"guardMs": guard_ms, "hidMs": hid_ms}
         except (PointerUnverified, CalibrationMissing) as error:
@@ -901,11 +902,12 @@ class IOSHardware:
             self._clear_pointer_activity()
             raise InputNotSent(str(error) or type(error).__name__) from error
         guard_ms = max(0, int(round((self.monotonic() - guard_started) * 1000)))
-        from airtap.hardware.ios_agent.hid_client import expected_attachment
+        from airtap.hardware.ios_agent.hid_client import expected_attachment, gesture
         token = expected_attachment.set(attachment)
         hid_started = self.monotonic()
         try:
-            await self._dispatch(command["action"], current, attachment, warm_tap=warm, aim_is_preflight=True)
+            with gesture():
+                await self._dispatch(command["action"], current, attachment, warm_tap=warm, aim_is_preflight=True)
             hid_ms = max(0, int(round((self.monotonic() - hid_started) * 1000)))
             self.last_timing = {"guardMs": guard_ms, "hidMs": hid_ms}
         except InputNotSent:

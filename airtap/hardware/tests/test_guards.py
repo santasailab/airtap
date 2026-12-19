@@ -1658,6 +1658,99 @@ class KeyboardOnDemandTests(unittest.IsolatedAsyncioTestCase):
 
     # ---- a send that can fail
 
+    async def test_mouse_subscription_lost_during_a_click_cannot_count_as_a_release(self):
+        self.room.phone()
+        await self.daemon.dispatch(ENTER)
+        mouse = self.daemon.keyboard.reports[mouse_report()[0]]
+        sent = []
+        def signal(changes):
+            sent.append(changes["Value"])
+            if changes["Value"][0]:
+                asyncio.get_running_loop().call_soon(mouse.StopNotify)
+        click = {**ENTER, "cmd": "mouse_click", "hold": 0}
+        with patch.object(mouse, "emit_properties_changed", signal):
+            with self.assertRaises(NotConnected):
+                await self.daemon.dispatch(click)
+        self.assertEqual(sent, [mouse_report(1)[1:]])
+        self.assertEqual(mouse.value, mouse_report()[1:], "do not keep a down for a future reader")
+        self.assertEqual(self.daemon.core.buttons, 0)
+        self.room.write_leds()
+        await self.daemon.dispatch(click)
+        self.assertEqual(self.room.sent()[-2:], [mouse_report(1), mouse_report()])
+
+    async def test_losing_another_subscription_releases_a_still_connected_mouse(self):
+        self.room.phone()
+        await self.daemon.dispatch({**ENTER, "cmd": "mouse_button", "down": True})
+        reports = self.daemon.keyboard.reports
+        mouse = reports[mouse_report()[0]]
+        with patch.object(mouse, "emit_properties_changed") as signal:
+            reports[keyboard_report(0)[0]].StopNotify()
+            signal.assert_called_once_with({"Value": mouse_report()[1:]})
+        self.assertEqual(self.daemon.core.buttons, 0)
+
+    async def test_reconnect_between_aim_and_press_or_mid_drag_ends_the_gesture(self):
+        self.room.phone()
+        for held in (False, True):
+            with self.subTest(held=held):
+                aim = {**ENTER, "cmd": "mouse_abs", "x": 100, "y": 200, "wake": False, "gesture_link": ""}
+                reply = await self.daemon.dispatch(aim)
+                request = {**ENTER, "gesture_link": reply.get("gesture_link", "")}
+                if held:
+                    await self.daemon.dispatch({**request, "cmd": "mouse_button", "down": True})
+                # Even an immediate resubscription between two checks must invalidate the gesture.
+                mouse = self.daemon.keyboard.reports[mouse_report()[0]]
+                mouse.StopNotify()
+                self.room.write_leds()
+                count = len(self.room.sent())
+                for cmd in ([{"cmd": "mouse_stream", "dx": 1, "n": 1}, {"cmd": "mouse_button", "down": False}]
+                            if held else [{"cmd": "mouse_click", "hold": 0}]):
+                    with self.assertRaises(NotConnected):
+                        await self.daemon.dispatch({**request, **cmd})
+                self.assertEqual(self.room.sent()[count:], [])
+                self.assertEqual(self.daemon.core.buttons, 0)
+
+    async def test_adapter_does_not_press_after_reconnect_or_replay_an_uncertain_tap(self):
+        from airtap.charger.adapters import Frame
+        from airtap.charger.ios_hardware import IOSHardware
+        from airtap.charger.runtime import DeviceRuntime
+
+        self.room.phone()
+        guard = self.daemon.guard
+        frame = Frame(600, 900, text="calculator", attachment_id=guard.attachment_id())
+        adapter = IOSHardware(guard, self.PHONE, input_enabled=True, frame_reader=Mock(), state_reader=Mock(),
+                              hid_call=hid_client.call, pointer=Mock())
+        adapter.absolute = True
+        adapter.capture = lambda: frame
+        self.addCleanup(adapter.close)
+        moves = []
+        async def connect(_):
+            writer = Mock(drain=AsyncMock())
+            async def answer():
+                req = json.loads(writer.write.call_args.args[0])
+                moves.append(req["cmd"])
+                result = await self.daemon.dispatch(req)
+                if moves == ["status", "mouse_abs", "mouse_abs"]:
+                    self.daemon.keyboard.reports[mouse_report()[0]].StopNotify()
+                    self.room.write_leds()
+                return json.dumps(result).encode()
+            return SimpleNamespace(readline=answer), writer
+
+        with tempfile.TemporaryDirectory() as folder, patch("asyncio.open_unix_connection", connect):
+            runtime = DeviceRuntime(adapter, adapter, Path(folder))
+            try:
+                tap = dict(kind="tap", x=50, y=90, direction=None, amount=None, text=None, key=None, milliseconds=None)
+                command = dict(action=tap, commandId="first", sessionId="owner", expectedObservationId=runtime.observe()["id"])
+                receipt = await asyncio.to_thread(runtime.execute, command)
+                self.assertEqual(receipt["status"], "unknown")
+                self.assertEqual(await asyncio.to_thread(runtime.execute, command), receipt)
+                self.assertEqual(moves.count("mouse_click"), 1)
+                self.assertNotIn(mouse_report(1), self.room.sent())
+                fresh = dict(command, commandId="fresh", expectedObservationId=runtime.observe()["id"])
+                self.assertEqual((await asyncio.to_thread(runtime.execute, fresh))["status"], "executed")
+                self.assertEqual(self.room.sent()[-2:], [mouse_report(1), mouse_report()])
+            finally:
+                runtime.close()
+
     async def test_a_phone_that_unsubscribes_no_longer_has_the_keyboard(self):
         self.room.phone()
         await self.daemon.dispatch(ENTER)

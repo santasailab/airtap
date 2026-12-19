@@ -1,5 +1,6 @@
 """Tiny client for the HID daemon's Unix socket (used by iosctl and the MCP server)."""
 import asyncio
+from contextlib import contextmanager
 import contextvars
 import json
 import re
@@ -19,6 +20,19 @@ class HidError(Exception):
         self.code = code if isinstance(code, str) and re.fullmatch(r"[a-z_]{1,40}", code) else None
 
 
+_gesture_link = contextvars.ContextVar("gesture_link", default=None)
+
+
+@contextmanager
+def gesture():
+    """Pin the first pointer command's link across the separate socket calls in one gesture."""
+    token = _gesture_link.set("")
+    try:
+        yield
+    finally:
+        _gesture_link.reset(token)
+
+
 async def call(cmd: str, timeout: float = 120.0, **kwargs) -> dict:
     """Send one command; raise HidError on failure or if the daemon is down."""
     try:
@@ -27,6 +41,9 @@ async def call(cmd: str, timeout: float = 120.0, **kwargs) -> dict:
         raise HidError(f"HID daemon not reachable at {paths.HID_SOCKET}: {e}") from e
     try:
         request = {"cmd": cmd, **kwargs}
+        link = _gesture_link.get() if cmd.startswith("mouse_") else None
+        if link is not None:
+            request["gesture_link"] = link
         if expected_attachment.get() is not None:
             request["expected_attachment"] = expected_attachment.get()
         if input_scope.get() is not None:
@@ -45,6 +62,11 @@ async def call(cmd: str, timeout: float = 120.0, **kwargs) -> dict:
     resp = json.loads(line)
     if not resp.get("ok", False) and "error" in resp:
         raise HidError(resp["error"], resp.get("code"))
+    if link is not None:
+        actual = resp.get("gesture_link")
+        if not isinstance(actual, str) or not actual or (link and link != actual):
+            raise HidError("Bluetooth link unavailable during gesture", "link_changed")
+        _gesture_link.set(actual)
     return resp
 
 

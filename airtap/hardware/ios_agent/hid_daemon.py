@@ -110,7 +110,7 @@ class Daemon:
         self.bz = bluez
         if keyboard is None:
             from .le_hid import Keyboard
-            keyboard = Keyboard(bluez, changed=self._changed.set)
+            keyboard = Keyboard(bluez, changed=self._subscription_lost)
         self.keyboard = keyboard
         self.tasks: list[asyncio.Task] = []
         self._window: asyncio.Task | None = None
@@ -121,6 +121,12 @@ class Daemon:
         self._said = paths.SaidOnChange(log)  # why input is not being sent, written when the reason changes
         self.stop = asyncio.Event()
         self.lost_bluetoothd = False  # ended because its registrations are gone; main exits non-zero
+
+    def _subscription_lost(self):
+        # StopNotify can be followed by StartNotify before the link loop runs.
+        # Retire the old link synchronously so its in-flight reports cannot resume.
+        self.core.detach("lost a report subscription")
+        self._changed.set()
 
     async def _watch_bluetoothd(self) -> None:
         bus = getattr(self.bz, "bus", None)
@@ -444,13 +450,21 @@ class Daemon:
                 log.info("Phone wake transport phase=%s elapsed_ms=%d", value,
                          max(0, round((time.monotonic() - started) * 1000)))
         try:
+            if req.get("gesture_link"):
+                # Do not reopen a lost connection just to continue an old gesture.
+                self.core.require_link(req["gesture_link"])
             if self.core.paused:
                 raise refusal(Paused("input is paused (emergency stop); run `iosctl resume`"), "paused")
             evidence(phase)
             await self._link()
             self._before_send()
+            link_id = self.core.link_id
+            if "gesture_link" in req and req["gesture_link"] != "":
+                self.core.require_link(req["gesture_link"])
             phase = "linked"; evidence(phase)
             result = await self._dispatch(req)
+            if "gesture_link" in req:
+                result["gesture_link"] = link_id
             # Socket send completion is not an acknowledgment from iOS.
             phase = "reports_sent"; evidence(phase)
             self._said.over(logging.INFO, "input is being sent again; it was not, for: %s")

@@ -10,9 +10,12 @@ except all-zero "release" reports while input is paused (emergency stop).
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
 import logging
 import os
 import re
+import uuid
 
 from . import paths
 from .hid_descriptor import absolute_report, consumer_report, keyboard_report, mouse_report
@@ -57,6 +60,8 @@ class HidCore:
         self.key_hold = key_hold
         self.key_gap = key_gap
         self.peer: str | None = None
+        self.link_id: str | None = None
+        self._sequence_link = ContextVar("sequence_link", default=None)
         self._link = None  # sends one report to `peer`; None while no phone has the keyboard
         self.buttons = 0
         self._expired_buttons = 0
@@ -76,6 +81,8 @@ class HidCore:
         OSError once the link is gone."""
         self.detach("replaced by new connection")
         self.peer, self._link = addr, send
+        # The same phone can reconnect with the same sender, even after a daemon restart.
+        self.link_id = uuid.uuid4().hex
         log.info("HID connected to %s", addr)
 
     def detach(self, why: str = "") -> None:
@@ -83,11 +90,32 @@ class HidCore:
         self._expired_buttons = 0
         if self.peer is not None:
             log.info("HID disconnected from %s %s", self.peer, why)
-        self.peer = self._link = None
+        self.peer = self._link = self.link_id = None
         self.buttons = 0
 
     # ------------------------------------------------------------ primitives
+    def require_link(self, link_id: str | None) -> None:
+        if link_id != self.link_id:
+            if self.paused:
+                raise refusal(Paused("input is paused (emergency stop); run `iosctl resume`"), "paused")
+            raise refusal(NotConnected("Bluetooth link changed during input"), "link_changed")
+
+    @asynccontextmanager
+    async def _sequence(self):
+        # A disconnect can happen while queued for the lock or between reports. Emergency
+        # release runs outside this lock and must remain free to clear the current link.
+        link_id = self.link_id
+        async with self.lock:
+            self.require_link(link_id)
+            token = self._sequence_link.set(link_id)
+            try:
+                yield
+            finally:
+                self._sequence_link.reset(token)
+
     async def _send(self, report: bytes) -> None:
+        if (bound := self._sequence_link.get()) is not None:
+            self.require_link(bound)
         if self.paused and any(report[1:]):
             raise refusal(Paused("input is paused (emergency stop); run `iosctl resume`"), "paused")
         if not self.connected:
@@ -133,6 +161,10 @@ class HidCore:
         except OSError as e:
             log.error("could not persist estop flag: %s", e)
         await self.release_all()
+        # A handback can arrive while a request is queued. Keep those old reports
+        # invalid even after resume, without tearing down the Bluetooth pairing.
+        if self.connected:
+            self.link_id = uuid.uuid4().hex
         log.warning("EMERGENCY STOP (%s): input paused, all keys/buttons released", source)
 
     def estop_source(self) -> str | None:
@@ -166,7 +198,7 @@ class HidCore:
 
     async def press_combo(self, combo: str) -> None:
         mods, keys = parse_combo(combo)
-        async with self.lock:
+        async with self._sequence():
             if mods and not keys:
                 await self.key_press(mods, [])
             else:
@@ -186,7 +218,7 @@ class HidCore:
         if bad:
             raise ValueError("cannot type these characters on a US keyboard: " + repr("".join(bad)))
         n = 0
-        async with self.lock:
+        async with self._sequence():
             for ch in text:
                 mods, usage = char_to_key(ch)
                 await self.key_press(mods, [usage])
@@ -194,7 +226,7 @@ class HidCore:
         return n
 
     async def consumer(self, usage: int, hold: float = 0.05) -> None:
-        async with self.lock:
+        async with self._sequence():
             await self._send(consumer_report(usage))
             await asyncio.sleep(hold)
             await self._send(consumer_report(0))
@@ -202,7 +234,7 @@ class HidCore:
     # ----------------------------------------------------------------- mouse
     async def mouse_move(self, dx: int, dy: int, interval: float = 0.008) -> None:
         """Relative move, split into <=127 steps. Honours any held button (drag)."""
-        async with self.lock:
+        async with self._sequence():
             dx, dy = int(dx), int(dy)
             while dx or dy:
                 sx = max(-127, min(127, dx))
@@ -220,7 +252,7 @@ class HidCore:
         """
         dx, dy, n = max(-127, min(127, int(dx))), max(-127, min(127, int(dy))), int(n)
         loop = asyncio.get_running_loop()
-        async with self.lock:
+        async with self._sequence():
             nxt = loop.time()
             for _ in range(n):
                 await self._send(mouse_report(self.buttons, dx, dy))
@@ -233,7 +265,7 @@ class HidCore:
         (e.g. a subsequent tap in a tap run while the cursor is already active), send the absolute report
         directly without the extra wake pause. Clicks stay on the relative mouse: on iOS 18 a button in the
         absolute report moved the pointer but did not press."""
-        async with self.lock:
+        async with self._sequence():
             if wake:
                 await self._send(mouse_report(self.buttons))
                 await asyncio.sleep(settle)
@@ -278,13 +310,13 @@ class HidCore:
             self._cancel_hold_watchdog()
 
     async def mouse_button(self, mask: int, down: bool) -> None:
-        async with self.lock:
+        async with self._sequence():
             await self._set_button(mask, down)
 
     async def mouse_click(self, mask: int = 1, hold: float = 0.06) -> None:
         if not 0 <= hold < self.max_hold_seconds:
             raise ValueError("Mouse click hold is outside the supported range")
-        async with self.lock:
+        async with self._sequence():
             await self._set_button(mask, True)
             try:
                 await asyncio.sleep(hold)
@@ -294,7 +326,7 @@ class HidCore:
 
     async def scroll(self, dy: int = 0, dx: int = 0, interval: float = 0.01) -> None:
         """Wheel ticks. Positive dy scrolls the wheel up (content moves down)."""
-        async with self.lock:
+        async with self._sequence():
             dy, dx = int(dy), int(dx)
             while dy or dx:
                 sy = max(-127, min(127, dy))
@@ -308,7 +340,7 @@ class HidCore:
         """`n` identical wheel reports on a fixed schedule (no fling/momentum)."""
         dy, dx, n = max(-127, min(127, int(dy))), max(-127, min(127, int(dx))), int(n)
         loop = asyncio.get_running_loop()
-        async with self.lock:
+        async with self._sequence():
             nxt = loop.time()
             for _ in range(n):
                 await self._send(mouse_report(self.buttons, 0, 0, dy, dx))

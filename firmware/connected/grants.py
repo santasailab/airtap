@@ -652,6 +652,10 @@ class GrantedRuntime:
         return bool(getattr(self.runtime.inputs, 'drag_path_available', False))
 
     @property
+    def flick_available(self):
+        return bool(getattr(self.runtime.inputs, 'flick_available', False))
+
+    @property
     def sequence_available(self):
         return bool(getattr(self.runtime.inputs, 'sequence_available', False))
 

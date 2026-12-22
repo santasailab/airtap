@@ -36,7 +36,7 @@ def jpeg_frame(fill, size=(120, 260)):
 class HardwareAdapterTests(unittest.TestCase):
     def setUp(self):
         self.guard = SimpleNamespace(attachment_id=lambda: "attachment-1")
-        self.pointer = SimpleNamespace(tap=AsyncMock(), drag=AsyncMock(), drag_path=AsyncMock(), move_path=AsyncMock(return_value=0), home=AsyncMock())
+        self.pointer = SimpleNamespace(tap=AsyncMock(), drag=AsyncMock(), drag_path=AsyncMock(), plan_path=Mock(return_value=[(0, -16, 12)]), move_path=AsyncMock(return_value=0), home=AsyncMock())
         self.hid = AsyncMock(return_value=dict(connected=True, peer="AA:BB:CC:DD:EE:FF", paused=False))
         self.source = SimpleNamespace(width=1170, height=2532, mtime=1000.0,
                                       jpeg=b"native-jpeg", encode=Mock(return_value=b"native-png"))
@@ -416,7 +416,8 @@ class HardwareAdapterTests(unittest.TestCase):
         self.hid.reset_mock()
         self.adapter.execute(dict(action=drag), self.observed)
         self.assertEqual(aims, [(300, 500)])
-        self.assertEqual(self.pointer.move_path.await_args.args[0], [(300, 500), (420, 420), (540, 500), (420, 620)])
+        self.assertEqual(self.pointer.plan_path.call_args.args[0], [(300, 500), (420, 420), (540, 500), (420, 620)])
+        self.pointer.move_path.assert_awaited_once_with([(0, -16, 12)])
         button_calls = [call.kwargs for call in self.hid.await_args_list if call.args == ("mouse_button",)]
         self.assertEqual(button_calls, [dict(mask=1, down=True), dict(mask=1, down=False)])
         self.assertGreater(self.sleeps[-1], 0.35)
@@ -427,6 +428,15 @@ class HardwareAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Bluetooth dropped"):
             self.adapter.execute(dict(action=drag), self.observed)
         self.assertEqual(self.hid.await_args.kwargs, dict(mask=1, down=False))
+
+        # A drag too long to finish is refused with its reason, before anything moves.
+        self.hid.reset_mock()
+        aims.clear()
+        self.pointer.plan_path = Mock(side_effect=PointerUnverified("Use fewer points or a shorter path"))
+        with self.assertRaisesRegex(InputNotSent, "fewer points"):
+            self.adapter.execute(dict(action=drag), self.observed)
+        self.assertEqual((aims, [call.args for call in self.hid.await_args_list]), ([], [("status",)]))
+        self.pointer.plan_path = Mock(return_value=[])
 
         # Aim failure before pressing the button raises InputNotSent with no button press.
         self.hid.reset_mock()
@@ -443,6 +453,28 @@ class HardwareAdapterTests(unittest.TestCase):
         half = 0.05 * 1170
         self.assertEqual(DeviceRuntime._input_region(drag, 1170, 2532),
                          (int(300 - half), int(420 - half), int(540 + half) + 1, int(620 + half) + 1))
+
+    def test_a_flick_goes_straight_and_is_let_go_while_moving(self):
+        self.assertTrue(IOSHardware.flick_available)
+        up = action("drag", points=[dict(x=520, y=1900), dict(x=500, y=200)], flick=True)
+        self.adapter.execute(dict(action=up), self.observed)
+        self.pointer.drag.assert_awaited_once_with(520, 1900, 520, 200, fling=True, verify=True)
+
+        self.adapter.absolute = True
+        events = []
+        self.adapter._aim = AsyncMock(side_effect=lambda x, y, *_: events.append(("aim", x, y)))
+        self.pointer.move_by = AsyncMock(side_effect=lambda dx, dy, **how: events.append(("move", dx, dy, how)))
+        self.hid.side_effect = lambda command, **values: (
+            events.append((command, values["down"])) if command == "mouse_button" else self.hid.return_value)
+        side = action("drag", points=[dict(x=1000, y=900), dict(x=100, y=930)], flick=True)
+        for flick, moved in ((up, (0, -1700)), (side, (-900, 0))):
+            events.clear()
+            self.sleeps.clear()
+            self.adapter.execute(dict(action=flick), self.observed)
+            start = flick["points"][0]
+            self.assertEqual(events, [("aim", start["x"], start["y"]), ("mouse_button", True),
+                                      ("move", *moved, dict(fling=True)), ("mouse_button", False)])
+            self.assertEqual(self.sleeps, [.12])  # nothing after the movement: a pause there would stop it
 
     def test_every_scroll_drags_stops_and_releases_within_its_limit(self):
         # In a calendar task, a stopped drag of 30% of the width turned the Home Screen page

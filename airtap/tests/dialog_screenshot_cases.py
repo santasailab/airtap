@@ -250,8 +250,11 @@ class DialogTest(unittest.TestCase):
         transport = FakeTransport()
         link = CloudLink(transport, self.granted, self.root)
         self.addCleanup(link.close)
-        transport.replies = [CloudLinkHTTPError(400), {'idle': True}]
+        # Each word an older server does not know costs it one refusal, the newest first.
+        transport.replies = [CloudLinkHTTPError(400), CloudLinkHTTPError(400), {'idle': True}]
         link.poll_once()
-        self.assertIn('dialog-screenshot', transport.requests[0][1]['capabilities'])
-        self.assertNotIn('dialog-screenshot', transport.requests[1][1]['capabilities'])
-        self.assertIn('observe', transport.requests[1][1]['capabilities'])
+        first, second, accepted = (body['capabilities'] for _, body in transport.requests)
+        self.assertLessEqual({'flick', 'dialog-screenshot'}, set(first))
+        self.assertEqual([cap for cap in first if cap != 'flick'], second)
+        self.assertEqual([cap for cap in second if cap != 'dialog-screenshot'], accepted)
+        self.assertIn('observe', accepted)

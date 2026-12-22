@@ -29,6 +29,7 @@ import time
 from dataclasses import asdict, dataclass, field
 
 from . import hid_client, paths
+from .hid_core import MAX_HOLD_SECONDS
 from .screen import fresh_frame, latest_frame
 from .vision import changed_fraction, disc_diameter, gray, moved_discs, pointer_pair
 
@@ -83,9 +84,11 @@ def release_pause(reports: int) -> float:
     return HOLD_BEFORE_RELEASE + link_wait(reports)
 
 
-# Maximum per-axis pixel span for one diagonal staircase step in `move_path`, written for a 498 px short-side
-# frame (scaled by `_unit()`). Straight horizontal and vertical segments are never subdivided.
-DRAG_STEP_PX = 16.0
+PRESS_BEFORE_DRAG = 0.18  # seconds the button is held still before a drag along a path moves
+# The keyboard service lets go of a button held for MAX_HOLD_SECONDS, wherever the drag has got to, and the drag
+# then ends uncertain. A path that could come this close to it is refused before the button goes down. The 2 s are
+# for the socket call each batch makes, which `plan_path` does not count.
+MAX_DRAG_SECONDS = MAX_HOLD_SECONDS - 2.0
 HOME_REPORTS = 24  # 24 x 127 counts is far more than any screen needs
 APPROACH_PX = 40  # length of the final verified approach
 TOLERANCE_PX = 4.0  # (in a 498 px wide frame) a tap this close to its target is not corrected
@@ -112,7 +115,7 @@ class CalibrationFailed(Exception):
 
 
 class PointerUnverified(Exception):
-    """No button input was sent because its target could not be verified."""
+    """No button input was sent: its target could not be verified, or the drag could not finish in time."""
 
 
 DISC_FRAME_PX = 22  # pointer disc diameter in a 498 px wide frame (same as vision.DISC_PX)
@@ -402,13 +405,16 @@ class Pointer:
                 log.warning("could not save calibration: %s", e)
         return applied
 
-    def plan(self, dist: float, scale: float, axis: str = "y") -> list:
-        """[(step, n_reports)] covering `dist` px (>= 0), coarse to fine."""
+    def _travel(self, step: int, scale: float, axis: str) -> float:
+        """How far one report of `step` counts moves the pointer, in px."""
+        return self.cal.gains[str(step)] * scale * (self.cal.x_factor if axis == "x" else self.cal.y_factor)
+
+    def plan(self, dist: float, scale: float, axis: str = "y", finest: int = STEPS[-1]) -> list:
+        """[(step, n_reports)] covering `dist` px (>= 0), coarse to fine, with no step finer than `finest`."""
         out = []
-        factor = self.cal.x_factor if axis == "x" else self.cal.y_factor
-        for i, s in enumerate(STEPS):
-            g = self.cal.gains[str(s)] * scale * factor
-            n = round(dist / g) if i == len(STEPS) - 1 else int(dist // g)
+        for s in STEPS[:STEPS.index(finest) + 1]:
+            g = self._travel(s, scale, axis)
+            n = round(dist / g) if s == finest else int(dist // g)
             if n > 0:
                 out.append((s, n))
                 dist -= n * g
@@ -925,39 +931,53 @@ class Pointer:
         self._set_pos(self.pos, verified=False)  # a drag's end point is never verified
         return res
 
-    async def move_path(self, points: list[tuple[float, float]] | tuple[tuple[float, float], ...],
-                        *, step_px: float | None = None) -> int:
-        """Move through an ordered sequence of screen points using calibrated axis-at-a-time steps.
+    def plan_path(self, points: list[tuple[float, float]] | tuple[tuple[float, float], ...]) -> list[tuple[int, int, int]]:
+        """[(sx, sy, n_reports)] that take a held pointer from points[0] through the others in order.
 
-        Long diagonal segments are subdivided into a fine staircase so a diagonal or curve follows the
-        requested path rather than taking one large L-shaped bend. Axis-aligned segments stay unsplit.
-        Returns the total number of HID reports written.
+        A slanted line is a staircase of whole coarse reports, one axis at a time, and what a coarse report cannot
+        cover is carried along to the next step. It was made up at every step with fine reports, and as the steps
+        were a little shorter than one coarse report, nothing else was ever sent: a drag up the screen with a few
+        pixels of sideways drift took 714 reports, against 87 for the same drag exactly upright, and outlasted the
+        button. Points on the way are met to within half a 4-count report, the last one as closely as any other move.
+
+        Raises PointerUnverified, with nothing sent, for a path the button cannot be held long enough for.
         """
-        if len(points) < 2:
-            return 0
-        max_step = (DRAG_STEP_PX * self._unit()) if step_px is None else step_px
-        reports = 0
-        cur_x, cur_y = float(points[0][0]), float(points[0][1])
-        for raw_x, raw_y in points[1:]:
-            end_x, end_y = float(raw_x), float(raw_y)
-            seg_dx, seg_dy = end_x - cur_x, end_y - cur_y
-            if abs(seg_dx) < 0.2 and abs(seg_dy) < 0.2:
-                continue
-            if abs(seg_dx) >= 0.2 and abs(seg_dy) >= 0.2 and max_step > 0:
-                pieces = max(1, math.ceil(max(abs(seg_dx), abs(seg_dy)) / max_step))
-            else:
-                pieces = 1
-            start_x, start_y = cur_x, cur_y
+        scale = self._scale()
+        at = [float(value) for value in points[0]]
+        batches: list[tuple[int, int, int]] = []
+        for number, point in enumerate(points[1:], 2):
+            start = tuple(at)
+            across, along = abs(point[0] - at[0]), abs(point[1] - at[1])
+            # Pieces of no less than half a coarse report, so that rounding to whole ones never passes the point on
+            # the longer axis and has to come back.
+            half = self._travel(STEPS[0], scale, "x" if across > along else "y") / 2
+            pieces = max(1, int(max(across, along) / half))
             for index in range(1, pieces + 1):
-                target_x = start_x + seg_dx * (index / pieces)
-                target_y = start_y + seg_dy * (index / pieces)
-                reports += await self.move_by(target_x - cur_x, target_y - cur_y, fling=False)
-                cur_x, cur_y = target_x, target_y
-        return reports
+                finest = STEPS[0] if index < pieces else STEPS[1] if number < len(points) else STEPS[-1]
+                for axis, name in enumerate("xy"):
+                    dist = start[axis] + (point[axis] - start[axis]) * index / pieces - at[axis]
+                    for step, count in self.plan(abs(dist), scale, name, finest):
+                        signed = step if dist > 0 else -step
+                        at[axis] += math.copysign(count * self._travel(step, scale, name), dist)
+                        sx, sy = (0, signed) if axis else (signed, 0)
+                        if batches and batches[-1][:2] == (sx, sy):
+                            count += batches.pop()[2]
+                        batches.append((sx, sy, count))
+        reports = sum(count for _, _, count in batches)
+        held = PRESS_BEFORE_DRAG + reports * INTERVAL + release_pause(reports)
+        if held > MAX_DRAG_SECONDS:
+            raise PointerUnverified(f"This drag would hold the button for about {held:.0f} s and the limit is "
+                                    f"{MAX_DRAG_SECONDS:.0f} s. Use fewer points or a shorter path")
+        return batches
+
+    async def move_path(self, batches: list[tuple[int, int, int]]) -> int:
+        """Send what `plan_path` planned. Returns the number of reports written."""
+        for sx, sy, count in batches:
+            await self._stream(sx, sy, count)
+        return sum(count for _, _, count in batches)
 
     async def drag_path(self, points: list[tuple[float, float]] | tuple[tuple[float, float], ...],
-                        verify: bool = True, *, hold_seconds: float = .18,
-                        step_px: float | None = None) -> PointerResult:
+                        verify: bool = True) -> PointerResult:
         """Press at points[0], move through each subsequent point holding the button, pause and release."""
         if not verify:
             raise PointerUnverified("Button input requires pointer verification")
@@ -967,18 +987,19 @@ class Pointer:
         res = await self.move_to(x0, y0, verify=verify)
         self._require_pressable(res)
         sc = self._scale()
+        path = [(self.pos[0], self.pos[1]), *(self.reachable(x, y, sc) for x, y in points[1:])]
+        batches = self.plan_path(path)
         await asyncio.sleep(0.05)
+        self._set_pos(path[-1], verified=False)  # a drag's end point is never verified
         await hid_client.call("mouse_button", mask=1, down=True)
         try:
             pressed = time.monotonic()
-            await asyncio.sleep(hold_seconds)
+            await asyncio.sleep(PRESS_BEFORE_DRAG)
             moving = time.monotonic()
-            path = [(self.pos[0], self.pos[1]), *(self.reachable(x, y, sc) for x, y in points[1:])]
-            reports = await self.move_path(path, step_px=step_px)
+            reports = await self.move_path(batches)
             res.hold_seconds = moving - pressed
             res.drag_seconds = time.monotonic() - moving
             await asyncio.sleep(release_pause(reports))
         finally:
             await hid_client.call("mouse_button", mask=1, down=False)
-        self._set_pos(self.pos, verified=False)  # a drag's end point is never verified
         return res

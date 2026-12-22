@@ -221,6 +221,8 @@ class IOSHardware:
     scroll_from_available = True
     # A drag holds the button along an ordered polyline of screen points (curves, arcs, dials, sliders).
     drag_path_available = True
+    # A two-point drag with `flick` is let go while still moving, as a finger throws a card away or turns a page.
+    flick_available = True
     # A move, its follow-up steps and the look after them can be asked for as one command (sequences.py).
     sequence_available = True
     # It types private details as text; the runtime holds the screen back after them (runtime._private_withheld).
@@ -969,14 +971,19 @@ class IOSHardware:
             return
         # Aim at the native top row, just as the unlock swipe aims at the native bottom row.
         # iOS clamps the pointer center to its calibrated inset, so measure the drag from there.
+        await self._fling(x, 0, 0, end - top, current)
+
+    async def _fling(self, x, y, dx, dy, current):
+        """Press at (x, y), move by (dx, dy) and let go while still moving, with absolute aim."""
         try:
-            await self._aim(x, 0, current)
+            await self._aim(x, y, current)
         except Exception as error:
+            # Raised before any button goes down; moving the pointer presses nothing.
             raise InputNotSent(str(error) or type(error).__name__) from error
         try:
             await self.hid_call('mouse_button', mask=1, down=True)
             await asyncio.sleep(.12)
-            await self.pointer.move_by(0, end - top, fling=True)
+            await self.pointer.move_by(dx, dy, fling=True)
         finally:
             await self.hid_call('mouse_button', mask=1, down=False)
 
@@ -1029,12 +1036,23 @@ class IOSHardware:
                     await self.hid_call("mouse_button", mask=1, down=False)
             else:
                 await self.pointer.drag(start_x, start_y, end_x, end_y, fling=False, verify=True, stop=bool(dy))
+        elif kind == "drag" and action.get("flick"):
+            self._clear_pointer_activity()
+            start, end = action["points"]
+            x, y, dx, dy = start["x"], start["y"], end["x"] - start["x"], end["y"] - start["y"]
+            # Straight along the longer direction: the pointer moves one axis at a time, so a slanted flick would
+            # turn a corner on the way and be let go moving along one axis only.
+            dx, dy = (dx, 0) if abs(dx) > abs(dy) else (0, dy)
+            if absolute:
+                await self._fling(x, y, dx, dy, current)
+            else:
+                await self.pointer.drag(x, y, x + dx, y + dy, fling=True, verify=True)
         elif kind == "drag":
             self._clear_pointer_activity()
             points = [(point["x"], point["y"]) for point in action["points"]]
-            from airtap.hardware.ios_agent.pointer import DRAG_STEP_PX, release_pause
-            step_px = DRAG_STEP_PX * min(current.width, current.height) / 498.0
+            from airtap.hardware.ios_agent.pointer import PRESS_BEFORE_DRAG, release_pause
             if absolute:
+                batches = self.pointer.plan_path(points)  # refuses a drag too long to finish, before anything is sent
                 start_x, start_y = points[0]
                 try:
                     await self._aim(start_x, start_y, current)
@@ -1043,13 +1061,13 @@ class IOSHardware:
                     raise InputNotSent(str(error) or type(error).__name__) from error
                 await self.hid_call("mouse_button", mask=1, down=True)
                 try:
-                    await asyncio.sleep(0.18)
-                    reports = await self.pointer.move_path(points, step_px=step_px)
+                    await asyncio.sleep(PRESS_BEFORE_DRAG)
+                    reports = await self.pointer.move_path(batches)
                     await asyncio.sleep(release_pause(reports))
                 finally:
                     await self.hid_call("mouse_button", mask=1, down=False)
             else:
-                await self.pointer.drag_path(points, verify=True, step_px=step_px)
+                await self.pointer.drag_path(points, verify=True)
         elif kind == "type":
             self._clear_pointer_activity()
             # Sealed values also use this path, so dispatch requires text the keyboard can already type.

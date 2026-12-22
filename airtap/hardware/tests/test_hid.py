@@ -202,8 +202,9 @@ class CoreTests(unittest.IsolatedAsyncioTestCase):
         await core.mouse_button(1, True)
         await asyncio.sleep(0.06)
         self.assertEqual(self.drain(host)[-1], mouse_report())
-        with self.assertRaisesRegex(ValueError, "hold timed out"):
+        with self.assertRaisesRegex(ValueError, "hold timed out") as refused:
             await core.mouse_button(1, False)
+        self.assertEqual(refused.exception.code, "hold_timeout")
 
     async def test_a_timed_out_hold_whose_release_never_came_refuses_one_press_only(self):
         core, _, host = self.make()

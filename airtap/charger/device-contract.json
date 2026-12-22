@@ -186,6 +186,10 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "flick": {
+                "type": "boolean",
+                "const": true
               }
             },
             "required": [

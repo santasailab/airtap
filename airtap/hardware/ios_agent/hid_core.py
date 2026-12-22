@@ -261,7 +261,7 @@ class HidCore:
             # One refusal per timed-out hold, press or release: a hold whose owner never came
             # back to release it must not refuse every later tap.
             self._expired_buttons &= ~mask
-            raise ValueError("Mouse hold timed out; observe before trying again")
+            raise refusal(ValueError("Mouse hold timed out; observe before trying again"), "hold_timeout")
         previous = self.buttons
         self.buttons = (previous | mask) if down else (previous & ~mask)
         try:

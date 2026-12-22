@@ -101,7 +101,7 @@ MIN_PICTURE_WIDTH, MAX_PICTURE_WIDTH = 240, 2000
 MAX_FOLLOW_UP_STEPS = 5
 MAX_STEP_DELAY_MS = 2_000
 MAX_LOOK_AFTER_MS = 3_000
-STEP_FIELDS = ("x", "y", "direction", "amount", "text", "key", "milliseconds", "points")
+STEP_FIELDS = ("x", "y", "direction", "amount", "text", "key", "milliseconds", "points", "flick")
 
 
 def _optional(properties: Dict[str, Any], required: list) -> Dict[str, Any]:
@@ -124,7 +124,8 @@ def tool_definitions() -> list:
                            "direction": {"enum": ["up", "down", "left", "right"]}, "amount": {"type": "integer"},
                            "text": {"type": "string"}, "key": {"type": "string"}, "milliseconds": {"type": "integer"},
                            "points": {"type": "array", "items": {"type": "object", "additionalProperties": False,
-                                      "required": ["x", "y"], "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}}}}}
+                                      "required": ["x", "y"], "properties": {"x": {"type": "integer"}, "y": {"type": "integer"}}}},
+                           "flick": {"const": True}}}
     width = {"type": "integer", "minimum": MIN_PICTURE_WIDTH, "maximum": MAX_PICTURE_WIDTH}
     return [
         {"name": "airtap_status", "description": "Say that the charger answers, and whether input is switched on for "
@@ -148,7 +149,8 @@ def tool_definitions() -> list:
          "inputSchema": _optional({"purpose": {"enum": ["learn", "act"]}, "maxWidth": width}, ["purpose"]),
          "annotations": {"readOnlyHint": True, "openWorldHint": False}},
         {"name": "airtap_execute", "description": "Send a tap, scroll, drag (along ordered points with the button held, for "
-                                                   "sliders, dials or reordering), typed text, key or wait directly to the phone, "
+                                                   "sliders, dials or reordering; with flick: true and two points it is let "
+                                                   "go while still moving, to throw a card away or turn a page), typed text, key or wait directly to the phone, "
                                                    "on the latest screen from airtap_observe with purpose act or next. Pass command "
                                                    "with commandId (a new id for each action), sessionId (any id, the same for the "
                                                    "whole job), expectedObservationId (that look's id) and action. Coordinates are "
@@ -235,10 +237,8 @@ def complete_action(step: Dict[str, Any]) -> Dict[str, Any]:
     unknown = set(step) - {"kind", *STEP_FIELDS}
     if unknown:
         raise InvalidRequest("A step has unknown fields: " + ", ".join(sorted(unknown)))
-    action = {"kind": step["kind"], **{field: step.get(field) for field in STEP_FIELDS if field != "points"}}
-    if step.get("points") is not None:
-        action["points"] = step["points"]
-    return action
+    action = {"kind": step["kind"], **{field: step.get(field) for field in STEP_FIELDS if field not in ("points", "flick")}}
+    return {**action, **{field: step[field] for field in ("points", "flick") if step.get(field) is not None}}
 
 
 def _move_image(container: Dict[str, Any], content: list) -> None:

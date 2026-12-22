@@ -108,7 +108,12 @@ class DeviceRuntimeTests(unittest.TestCase):
                 self.now[0] += 1
                 with patch.object(self.phone, "execute", side_effect=error):
                     payload = command(self.runtime.observe(), f"command-{number}")
-                    self.assertEqual(self.runtime.execute(payload)["status"], "unknown")
+                    receipt = self.runtime.execute(payload)
+                    self.assertEqual(receipt["status"], "unknown")
+                    # The receipt says why too, in the same fixed words, and a retry of the command is told the same.
+                    self.assertIn("(HidError/link_dropped)" if number < 2 else f"({type(error).__name__})", receipt["message"])
+                    self.assertNotIn("hunter2", receipt["message"])
+                    self.assertEqual(self.runtime.execute(payload), receipt)
         self.assertEqual([line.split(":", 2)[2] for line in logs.output], [
             "Phone input may not have been sent: tap stopped by HidError/link_dropped after it began",
             "Phone input may not have been sent: tap stopped by HidError after it began",
@@ -184,6 +189,10 @@ class DeviceRuntimeTests(unittest.TestCase):
         self.assertEqual(receipt["status"], "executed")
         self.assertEqual(len(self.phone.actions), 1)
         self.assertEqual(self.phone.actions[0]["kind"], "drag")
+        three = action("drag", points=[dict(x=10, y=20), dict(x=120, y=80), dict(x=100, y=200)], flick=True)
+        refused = self.runtime.execute(command(self.runtime.observe(), "flick-3", three))
+        self.assertEqual((refused["status"], refused["message"]), ("rejected", "A flick needs exactly two points"))
+        self.assertEqual(len(self.phone.actions), 1)
         self.assertEqual(self.phone.actions[0]["points"], valid["points"])
 
     def test_second_process_owner_is_rejected(self):

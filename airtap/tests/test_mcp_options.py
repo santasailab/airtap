@@ -11,7 +11,8 @@ from unittest.mock import patch
 from PIL import Image
 
 from airtap.charger.adapters import Frame, SimulatedPhone
-from airtap.charger.mcp_server import dispatch, tool_content, tool_definitions
+from airtap.charger.contract import validate_command
+from airtap.charger.mcp_server import complete_action, dispatch, tool_content, tool_definitions
 from airtap.charger.private_mcp import LocalPhone
 from airtap.charger.runtime import DeviceRuntime, InvalidRequest
 
@@ -212,6 +213,8 @@ class Options(unittest.TestCase):
         phone.execute(command(drag), steps=[scroll], step_delay_ms=0, look=False)
         self.assertEqual(runtime.commands[0]["action"]["points"][-1], {"x": 1277, "y": 590})
         self.assertEqual(runtime.commands[1]["action"], dict(scroll, y=590, amount=1277))
+        flick = complete_action(dict(kind="drag", points=[{"x": 0, "y": 0}, {"x": 9, "y": 9}], flick=True))
+        self.assertEqual(validate_command(command(flick))["action"], dict(drag, points=flick["points"], flick=True))
 
     def test_a_move_measured_on_the_smaller_picture_lands_on_the_same_spot(self):
         looked = self.phone.observe("act", max_width=600)

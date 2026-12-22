@@ -553,6 +553,7 @@ class CloudLink:
         self._notification_center_probe_at = 0
         self._scroll_from_probe_at = 0  # until then the server is not told this charger starts a scroll at a point
         self._drag_path_probe_at = 0  # until then the server is not told this charger drags along a path of points
+        self._flick_probe_at = 0  # nor that it can let go of a drag while still moving
         self._private_input_probe_at = 0  # until then the server is not told this charger types private details
         self._large_events_probe_at = 0  # until then the server is not told this charger reads events up to 1 MiB
         self._message_clipboard_probe_at = 0
@@ -900,6 +901,11 @@ class CloudLink:
             except CloudLinkHTTPError as error:
                 if error.status not in {400, 422}:
                     raise
+                if 'flick' in body['capabilities']:
+                    # The newest word goes first, alone: an older server rejects unknown capability names.
+                    self._flick_probe_at = now + 60
+                    body = {**body, 'capabilities': [cap for cap in body['capabilities'] if cap != 'flick']}
+                    continue
                 if 'dialog-screenshot' in body['capabilities']:
                     self._screenshot_probe_at = now + 60
                     body = {**body, 'capabilities': [cap for cap in body['capabilities'] if cap != 'dialog-screenshot']}
@@ -1120,6 +1126,8 @@ class CloudLink:
                 body['capabilities'] = [*body['capabilities'], 'scroll-from']
             if now >= self._drag_path_probe_at and getattr(self.runtime, 'drag_path_available', False):
                 body['capabilities'] = [*body['capabilities'], 'drag-path']
+            if now >= self._flick_probe_at and getattr(self.runtime, 'flick_available', False):
+                body['capabilities'] = [*body['capabilities'], 'flick']
             if now >= self._firmware_check_probe_at and hasattr(getattr(self.runtime, 'controls_client', None), 'check_firmware'):
                 body['capabilities'].append('firmware-check')
                 if now >= self._onboarding_firmware_check_probe_at:

@@ -740,6 +740,8 @@ class DeviceRuntime:
                 for point in action["points"]
             ):
                 return self._receipt(command_id, "rejected", "Drag point is outside the observed screen", build_timing())
+            if action.get("flick") and len(action["points"]) != 2:
+                return self._receipt(command_id, "rejected", "A flick needs exactly two points", build_timing())
             run = command.get("then", [])
             if run and action["kind"] != "tap":
                 return self._receipt(command_id, "rejected", "A run of taps can only follow a tap", build_timing())
@@ -839,8 +841,13 @@ class DeviceRuntime:
             except Exception as error:
                 # A subprocess can time out after physical input took effect. Never
                 # convert uncertainty into an automatic retry or claim no action ran.
-                self._say_uncertain(action["kind"], error)
-                return unknown
+                cause = self._say_uncertain(action["kind"], error)
+                stopped = self._receipt(
+                    command_id, "unknown", f"The input began but did not finish ({cause}). Part of it may have reached "
+                    "the phone; verify the phone before attempting another command",
+                    build_timing(guard_ms=guard_ms, hid_ms=_elapsed_ms(hid_started, time.monotonic())))
+                self._save(command, digest, stopped)
+                return stopped
             dispatch_ms = _elapsed_ms(hid_started, time.monotonic())
             hw_guard_ms, hw_hid_ms = self._adapter_timing(dispatch_ms)
             total_guard_ms = guard_ms + hw_guard_ms
@@ -862,18 +869,17 @@ class DeviceRuntime:
             self._save(command, digest, executed)
             return executed
 
-    def _say_uncertain(self, kind: str, error: Exception) -> None:
-        """Write what stopped an input after it had begun, when that changes.
+    def _say_uncertain(self, kind: str, error: Exception) -> str:
+        """Write what stopped an input after it had begun, when that changes, and return it for the receipt.
 
-        The server is told only that the effect is uncertain, and earlier the charger's log said
-        nothing at all: the error was dropped here. Written: the kind of input, the error's class, and the
-        keyboard service's fixed word when it gave one (hid_client.HidError.code). Never the error's text,
-        which can be built from what was typed or from the phone.
+        Written: the kind of input, the error's class, and the keyboard service's fixed word when it gave one
+        (hid_client.HidError.code). Never the error's text, which can be built from what was typed or from the phone.
         """
         code = getattr(error, "code", None)
         cause = type(error).__name__ + ("/" + code if isinstance(code, str) and _CODE.fullmatch(code) else "")
         self._uncertain_said.say((kind, cause), logging.WARNING,
                                  "Phone input may not have been sent: %s stopped by %s after it began", kind, cause)
+        return cause
 
     @staticmethod
     def _check_run_admission(admission) -> None:

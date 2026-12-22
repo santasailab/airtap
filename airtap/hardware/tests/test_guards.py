@@ -3,6 +3,7 @@
 import asyncio
 import errno
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -105,25 +106,69 @@ class PointerGuardTests(unittest.IsolatedAsyncioTestCase):
             await ptr.tap(100, 100)
         send.assert_awaited_once_with("mouse_click", mask=1, hold=0.06)
 
-    async def test_move_path_subdivides_diagonals_keeps_straight_segments_and_sums_reports(self):
-        ptr = self.pointer()
-        moves = []
+    def path_pointer(self):
+        """A phone-sized frame with the generic gains, as a charger has before it has learned its phone's own."""
+        ptr = Pointer(Calibration.generic(1180, 2556))
+        ptr._scale = lambda: 1.0
+        return ptr
 
-        async def record_move(dx, dy, fling=False):
-            moves.append((dx, dy, fling))
-            return 3
+    def walk(self, ptr, batches, start):
+        """Every position the pointer passes through, from the calibrated travel of each report."""
+        at, out = list(start), [tuple(start)]
+        for sx, sy, count in batches:
+            self.assertTrue((sx == 0) != (sy == 0), "one axis at a time")
+            for _ in range(count):
+                axis, counts = (0, sx) if sx else (1, sy)
+                at[axis] += math.copysign(ptr._travel(abs(counts), 1.0, "xy"[axis]), counts)
+                out.append(tuple(at))
+        return out
 
-        ptr.move_by = record_move
-        # 1) Long diagonal (100, 100) -> (200, 160) with step_px=40 splits into ceil(100/40)=3 sub-steps.
-        # 2) Duplicate point is skipped.
-        # 3) Purely vertical segment (200, 160) -> (200, 300) stays a single move_by call.
-        reports = await ptr.move_path([(100, 100), (200, 160), (200, 160), (200, 300)], step_px=40.0)
-        self.assertEqual(len(moves), 4)
-        self.assertEqual(reports, 12)
-        self.assertTrue(all(not fling for _, _, fling in moves))
-        self.assertAlmostEqual(sum(dx for dx, _, _ in moves[:3]), 100.0)
-        self.assertAlmostEqual(sum(dy for _, dy, _ in moves[:3]), 60.0)
-        self.assertEqual(moves[3], (0.0, 140.0, False))
+    def test_a_slanted_drag_costs_about_what_a_straight_one_does(self):
+        ptr = self.path_pointer()
+        reports = lambda points: sum(count for _, _, count in ptr.plan_path(points))
+        # A drag up an app card with a few pixels of sideways drift, through points that are nearly in line.
+        drift = [(527, 1903), (524, 1595), (518, 1084), (514, 540), (500, 37)]
+        straight = reports([(527, y) for _, y in drift])
+        self.assertLess(reports(drift), straight * 1.6)
+        self.assertLess(reports([(527, 1903), (525, 37)]), reports([(527, 1903), (527, 37)]) + 10)
+        # Corner to corner, the longest slanted line there is.
+        self.assertLess(reports([(30, 2500), (1150, 60)]), 140)
+
+    def test_a_path_keeps_to_its_lines_and_meets_its_points(self):
+        ptr = self.path_pointer()
+        unit = 1180 / 498
+        arc = [(590 + 400 * math.cos(math.radians(a)), 1200 + 400 * math.sin(math.radians(a))) for a in range(0, 271, 15)]
+        corner = [(200, 1800), (900, 1500), (300, 1100), (300, 400)]
+        slider = [(100, 1000), (1000, 1000)]
+        for points in (arc, corner, slider):
+            passed = self.walk(ptr, ptr.plan_path(points), points[0])
+            for x, y in passed:
+                away = min(math.dist((x, y), (
+                    x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)) for (x0, y0), (x1, y1) in zip(points, points[1:])
+                    for t in [max(0.0, min(1.0, ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / math.dist((x0, y0), (x1, y1)) ** 2))])
+                self.assertLess(away, 16 * unit)  # about one coarse report
+            for point in points[1:-1]:
+                self.assertLess(min(math.dist(point, at) for at in passed), 2 * unit)
+            self.assertLess(math.dist(points[-1], passed[-1]), 0.5 * unit)
+
+    def test_a_straight_drag_never_turns_back(self):
+        ptr = self.path_pointer()
+        for length in range(20, 1500, 7):
+            batches = ptr.plan_path([(500, 2000), (500, 2000 - length)])
+            self.assertTrue(all(sx == 0 and sy < 0 for sx, sy, _ in batches), (length, batches))
+            self.assertEqual(batches, [(0, -step, count) for step, count in ptr.plan(length, 1.0)])
+
+    def test_a_drag_that_would_outlast_the_button_is_refused(self):
+        ptr = self.path_pointer()
+        zigzag = [(100 if i % 2 else 1080, 200 + 30 * i) for i in range(64)]
+        with self.assertRaisesRegex(PointerUnverified, "fewer points or a shorter path"):
+            ptr.plan_path(zigzag)
+
+    async def test_move_path_sends_the_plan_and_counts_its_reports(self):
+        ptr = self.path_pointer()
+        ptr._stream = AsyncMock()
+        self.assertEqual(await ptr.move_path([(0, -16, 40), (4, 0, 3)]), 43)
+        self.assertEqual([call.args for call in ptr._stream.await_args_list], [(0, -16, 40), (4, 0, 3)])
 
     async def test_drag_path_holds_button_through_waypoints_and_releases_on_error(self):
         ptr = self.pointer()
@@ -134,13 +179,13 @@ class PointerGuardTests(unittest.IsolatedAsyncioTestCase):
         ptr.move_path = AsyncMock(return_value=10)
         with patch.object(hid_client, "call", new_callable=AsyncMock) as send, patch(
                 "airtap.hardware.ios_agent.pointer.asyncio.sleep", new_callable=AsyncMock) as sleep:
-            await ptr.drag_path([(100, 100), (200, 150), (500, 1100)], verify=True, step_px=30.0)
+            await ptr.drag_path([(100, 100), (200, 150), (500, 1100)], verify=True)
         self.assertEqual(send.await_args_list[0].args, ("mouse_button",))
         self.assertEqual(send.await_args_list[0].kwargs, dict(mask=1, down=True))
         self.assertEqual(send.await_args_list[-1].kwargs, dict(mask=1, down=False))
         # Out-of-bounds waypoint (500, 1100) was clamped to reachable bounds (480, 1060).
-        self.assertEqual(ptr.move_path.await_args.args[0], [(100.0, 100.0), (200.0, 150.0), (480.0, 1060.0)])
-        self.assertEqual(ptr.move_path.await_args.kwargs, dict(step_px=30.0))
+        self.assertEqual(ptr.move_path.await_args.args[0],
+                         ptr.plan_path([(100.0, 100.0), (200.0, 150.0), (480.0, 1060.0)]))
         self.assertFalse(ptr.trusted_position())
         self.assertGreater(sleep.await_args_list[-1].args[0], 0.35)
 
@@ -154,6 +199,11 @@ class PointerGuardTests(unittest.IsolatedAsyncioTestCase):
 
         with self.assertRaises(PointerUnverified):
             await ptr.drag_path([(100, 100), (150, 150)], verify=False)
+
+        # Too long to finish: refused before the button goes down.
+        with patch.object(hid_client, "call", new_callable=AsyncMock) as send, self.assertRaises(PointerUnverified):
+            await ptr.drag_path([(30 if i % 2 else 470, 100 + 10 * i) for i in range(64)], verify=True)
+        send.assert_not_awaited()
 
     async def test_unmeasured_calibration_cannot_move_or_auto_calibrate(self):
         ptr = Pointer(Calibration.default())

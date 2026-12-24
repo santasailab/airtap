@@ -105,6 +105,78 @@ class PointerGuardTests(unittest.IsolatedAsyncioTestCase):
             await ptr.tap(100, 100)
         send.assert_awaited_once_with("mouse_click", mask=1, hold=0.06)
 
+    def scored_pointer(self, folder):
+        """A measured pointer whose fast and step-by-step moves are scripted, saving to a file of its own."""
+        ptr = self.pointer()
+        ptr._cal_file = os.path.join(folder, "pointer-test.json")
+        ptr._move_fast, ptr._servo = AsyncMock(), AsyncMock()
+        return ptr
+
+    async def test_verified_moves_earn_a_calibration_its_trust_and_missed_ones_take_it_away(self):
+        from airtap.hardware.ios_agent.pointer import NO_POINTER_NOTE, TRUST_HITS
+        found = PointerResult((100, 100), (100, 100), (0, 0), True)
+        missed = PointerResult((100, 100), None, None, False, notes=["could not see the pointer to verify"])
+        with tempfile.TemporaryDirectory() as folder, patch(
+                "airtap.hardware.ios_agent.pointer.latest_frame", return_value=SimpleNamespace(width=498, height=1080)):
+            ptr = self.scored_pointer(folder)
+            ptr._move_fast.return_value = found
+            for _ in range(TRUST_HITS - 1):
+                await ptr.move_to(100, 100)
+            self.assertFalse(ptr.cal.trusted())
+            with self.assertLogs("ios-agent.pointer", "WARNING") as said:
+                await ptr.move_to(100, 100)
+            self.assertIn("is trusted and is kept when the screen turns", said.output[0])
+            self.assertTrue(ptr.cal.trusted())
+            # Saved the moment it became trusted: the next job reads it from the file, in another process.
+            self.assertEqual(json.loads(Path(ptr._cal_file).read_text())["hits"], TRUST_HITS)
+            ptr._move_fast.return_value = ptr._servo.return_value = missed
+            with self.assertLogs("ios-agent.pointer", "INFO") as said:
+                await ptr.move_to(100, 100)
+            self.assertIn("pointer not found where the move ended: screen 498x1080, calibration measured on 498x1080", said.output[0])
+            self.assertTrue(ptr.cal.trusted())  # 5 found, 1 not
+            await ptr.move_to(100, 100)
+            self.assertFalse(ptr.cal.trusted())  # 5 found, 2 not: fewer than three for each one missed
+            self.assertEqual(json.loads(Path(ptr._cal_file).read_text())["misses"], 2)
+            # With no pointer on the screen at all (AssistiveTouch off), nothing is held against the calibration.
+            ptr._move_fast.return_value = PointerResult((100, 100), None, None, False, notes=[NO_POINTER_NOTE])
+            await ptr.move_to(100, 100)
+            self.assertEqual((ptr.cal.hits, ptr.cal.misses), (TRUST_HITS, 2))
+
+    async def test_the_counts_follow_how_a_calibration_does_lately(self):
+        from airtap.hardware.ios_agent.pointer import SCORE_WINDOW
+        with tempfile.TemporaryDirectory() as folder, patch(
+                "airtap.hardware.ios_agent.pointer.latest_frame", return_value=SimpleNamespace(width=498, height=1080)):
+            ptr = self.scored_pointer(folder)
+            ptr.cal.hits = SCORE_WINDOW
+            ptr._move_fast.return_value = ptr._servo.return_value = PointerResult((100, 100), None, None, False)
+            await ptr.move_to(100, 100)
+            self.assertEqual((ptr.cal.hits, ptr.cal.misses), (SCORE_WINDOW // 2, 0))
+            # A calibration saved by an earlier release has no counts: it loads untrusted and can earn them.
+            old = {key: value for key, value in json.loads(Path(ptr._cal_file).read_text()).items() if key not in ("hits", "misses")}
+            Path(ptr._cal_file).write_text(json.dumps(old))
+            loaded = Calibration.load(ptr._cal_file)
+            self.assertEqual((loaded.hits, loaded.misses, loaded.trusted()), (0, 0, False))
+
+    async def test_a_turned_screen_homes_the_pointer_before_its_next_move(self):
+        with tempfile.TemporaryDirectory() as folder, patch(
+                "airtap.hardware.ios_agent.pointer.latest_frame") as frame:
+            ptr = self.scored_pointer(folder)
+            ptr._move_fast.return_value = PointerResult((100, 100), (100, 100), (0, 0), True)
+            frame.return_value = SimpleNamespace(width=1640, height=2360)
+            await ptr.move_to(100, 100)
+            ptr._set_pos((100, 100), verified=True)
+            ptr._probed_at = time.time()
+            await ptr.move_to(120, 100)
+            self.assertTrue(ptr.trusted_position())  # the same picture: the position stands
+            ptr._set_pos((100, 100), verified=True)
+            frame.return_value = SimpleNamespace(width=2360, height=1640)
+            with self.assertLogs("ios-agent.pointer", "INFO") as said:
+                ptr._note_frame()
+            self.assertIn("the screen is now 2360x1640 (was 1640x2360)", said.output[0])
+            # (100, 100) was in the upright picture's pixels, and the axes may be checked without waiting.
+            self.assertFalse(ptr.trusted_position())
+            self.assertEqual(ptr._probed_at, 0.0)
+
     async def test_move_path_subdivides_diagonals_keeps_straight_segments_and_sums_reports(self):
         ptr = self.pointer()
         moves = []

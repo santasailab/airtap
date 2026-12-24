@@ -47,6 +47,22 @@ def _capture_paused():
     return screen.mirror_state().get('capture') == 'paused'
 
 
+# The pointer counts, in its saved measurement, the verified moves that found the pointer where the measurement
+# put it (`hits`) and those that did not find it (`misses`). The same rule as pointer.Calibration.trusted, written
+# out here because root setup does not load the pointer's image code; a test holds the two together.
+PROVEN_HITS, PROVEN_RATIO = 5, 3
+
+
+def _count(value):
+    return value if type(value) is int and value >= 0 else 0
+
+
+def calibration_proven(value) -> bool:
+    """Whether a saved measurement has placed the pointer often enough to be kept when the screen turns."""
+    hits, misses = _count(value.get('hits')), _count(value.get('misses'))
+    return hits >= PROVEN_HITS and hits >= PROVEN_RATIO * misses
+
+
 def _capture_unanswered():
     """The capture service's verdict that this phone has stopped answering capture sessions."""
     from airtap.hardware.ios_agent import screen
@@ -305,6 +321,7 @@ class PhoneSetup:
         self._controls_failed_on = _NOT_SEEN  # where the phone was on the cable when a failure was first reported
         self.status_lock = threading.Lock()
         self._bluetooth_said = SaidOnChange(LOG, clock=self.monotonic)  # why Bluetooth input is not ready (_say_bluetooth)
+        self._measurement_said = SaidOnChange(LOG, clock=self.monotonic)  # why a saved measurement is not reused
         self.cancel_directory = Path(cancel_directory)
         self.lockdown = Path(lockdown)  # what `forget` clears
         self._pairing = PAIRING_CLOSED  # read from the Bluetooth thread while `_pair_window` runs in another
@@ -789,8 +806,20 @@ class PhoneSetup:
             # One with no "le" tag was measured over classic Bluetooth, where iOS saw the reports at
             # another rate (pointer.TRANSPORT): not reused, so the phone is measured again.
             if (not isinstance(value, dict) or value.get('measured') is not True or value.get('device') != state['serial']
-                    or value.get('transport') != 'le'
-                    or value.get('width') != frame.width or value.get('height') != frame.height):
+                    or value.get('transport') != 'le'):
+                return False
+            # The pointer scales a measurement to the screen it finds (its short side), so one measurement serves
+            # the screen upright and on its side. Until 2026-12-24 a job that began with the screen turned the
+            # other way measured again: on one iPad that failed eleven times running, and the measurement it then
+            # took never placed the pointer. A measurement that has placed it (calibration_proven) is kept.
+            size, saved = (frame.width, frame.height), (value.get('width'), value.get('height'))
+            if saved != size and not (saved == size[::-1] and calibration_proven(value)):
+                if all(type(side) in {int, float} and math.isfinite(side) for side in saved):
+                    self._measurement_said.say(
+                        'turned' if saved == size[::-1] else 'resized', logging.WARNING,
+                        'The saved pointer measurement is for a %dx%d screen and the screen is %dx%d: '
+                        'measuring again (verified moves %s, pointer not found %s)',
+                        *saved, *size, _count(value.get('hits')), _count(value.get('misses')))
                 return False
             gains = value.get('gains')
             if not isinstance(gains, dict) or set(gains) != {'1', '4', '16'}:
@@ -799,8 +828,9 @@ class PhoneSetup:
                        value.get('x_factor'), value.get('y_factor')]
             if any(type(item) not in {int, float} or not math.isfinite(item) or item <= 0 for item in numbers):
                 return False
-            return (0 <= value['origin_x'] < value['max_x'] < frame.width
-                    and 0 <= value['min_y'] < value['origin_y'] < frame.height)
+            # Against the screen it was measured on: the reachable area is in that picture's pixels.
+            return (0 <= value['origin_x'] < value['max_x'] < saved[0]
+                    and 0 <= value['min_y'] < value['origin_y'] < saved[1])
         except (OSError, ValueError, KeyError, TypeError):
             return False
 

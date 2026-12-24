@@ -833,6 +833,93 @@ class PhoneSetupTests(unittest.TestCase):
         path.write_text(json.dumps(value)); path.chmod(0o666)
         self.assertFalse(self.setup._measurement(state, frame))
 
+    def test_a_measurement_that_has_placed_the_pointer_is_kept_when_the_screen_turns(self):
+        self.bind()
+        directory = self.root / 'measurements'; directory.mkdir()
+        with (self.config / 'hardware.env').open('a') as file:
+            file.write('IOS_AGENT_STATE_DIR=' + str(directory) + '\n')
+        path = directory / ('pointer-' + SERIAL + '.json')
+        # An iPad measured on its side (2360 x 1640), as the pointer saves it.
+        value = {'device': SERIAL, 'measured': True, 'width': 2360, 'height': 1640,
+                 'gains': {'1': .2, '4': 2.0, '16': 16.0}, 'interval': .01, 'created': 100,
+                 'x_factor': 1., 'y_factor': 1., 'origin_x': 20, 'max_x': 2340,
+                 'origin_y': 1620, 'min_y': 20, 'transport': 'le'}
+        state = self.setup._state()
+        upright, sideways = SimpleNamespace(width=1640, height=2360), SimpleNamespace(width=2360, height=1640)
+        for counts, kept in (({}, False), ({'hits': 4, 'misses': 0}, False), ({'hits': 5, 'misses': 0}, True),
+                             ({'hits': 5, 'misses': 1}, True), ({'hits': 5, 'misses': 2}, False),
+                             ({'hits': 197, 'misses': 15}, True), ({'hits': 1, 'misses': 37}, False),
+                             ({'hits': True, 'misses': 0}, False), ({'hits': '9', 'misses': 0}, False),
+                             ({'hits': 9, 'misses': -4}, True)):
+            with self.subTest(counts=counts):
+                path.write_text(json.dumps({**value, **counts})); path.chmod(0o600)
+                self.assertTrue(self.setup._measurement(state, sideways))  # the screen it was measured on: as before
+                self.assertEqual(self.setup._measurement(state, upright), kept)
+        # Only the same screen turned: another size is another phone's picture, however well it did.
+        path.write_text(json.dumps({**value, 'hits': 50})); path.chmod(0o600)
+        self.assertFalse(self.setup._measurement(state, SimpleNamespace(width=1206, height=2622)))
+        # The reachable area is checked against the picture it was measured in. On the turned one,
+        # max_x (2340) is past the width (1640) and is still right.
+        path.write_text(json.dumps({**value, 'hits': 50, 'max_x': 2360})); path.chmod(0o600)
+        self.assertFalse(self.setup._measurement(state, upright))
+        self.assertFalse(self.setup._measurement(state, sideways))
+
+    def test_a_job_that_begins_with_the_screen_turned_keeps_a_proven_measurement(self):
+        """An iPad was measured on its side and had placed the pointer 205 times. The next job began with it upright,
+        and the charger measured again: eleven failures, then a measurement that never worked."""
+        self.bind()
+        self.setup.prepare(**self.arguments())
+        directory = self.root / 'measurements'; directory.mkdir()
+        with (self.config / 'hardware.env').open('a') as file:
+            file.write('IOS_AGENT_STATE_DIR=' + str(directory) + '\n')
+        path = directory / ('pointer-' + SERIAL + '.json')
+        on_its_side = {'device': SERIAL, 'measured': True, 'width': 2622, 'height': 1206,
+                       'gains': {'1': .2, '4': 2.0, '16': 16.0}, 'interval': .01, 'created': 100,
+                       'x_factor': 1., 'y_factor': 1., 'origin_x': 20, 'max_x': 2602,
+                       'origin_y': 1186, 'min_y': 20, 'transport': 'le'}
+        path.write_text(json.dumps({**on_its_side, 'hits': 205, 'misses': 17})); path.chmod(0o600)
+        self.calls.clear()
+        result = self.setup.prepare_controls(expected_attachment=self.setup.current_attachment(), **self.arguments())  # upright: 1206 x 2622
+        self.assertEqual(result, {'status': 'ready', 'calibration': 'reused', 'requiresFreshObservation': True})
+        self.assertNotIn(('calibrate',), self.calls)
+        self.assertEqual(settings(self.config / 'device.env')['AIRTAP_INPUT_ENABLED'], 'true')
+        # One that has not placed the pointer is measured again on the screen as it is now, as before.
+        path.write_text(json.dumps({**on_its_side, 'hits': 1, 'misses': 35})); path.chmod(0o600)
+        self.calls.clear()
+        with self.assertRaises(PhoneSetupError) as failed:  # this fixture's calibrator writes no file
+            self.setup.prepare_controls(expected_attachment=self.setup.current_attachment(), **self.arguments())
+        self.assertEqual(failed.exception.code, 'calibration_failed')
+        self.assertIn(('calibrate',), self.calls)
+
+    def test_why_a_saved_measurement_is_not_reused_is_said_once(self):
+        self.bind()
+        directory = self.root / 'measurements'; directory.mkdir()
+        with (self.config / 'hardware.env').open('a') as file:
+            file.write('IOS_AGENT_STATE_DIR=' + str(directory) + '\n')
+        path = directory / ('pointer-' + SERIAL + '.json')
+        path.write_text(json.dumps({'device': SERIAL, 'measured': True, 'width': 2360, 'height': 1640,
+                                    'gains': {'1': .2, '4': 2.0, '16': 16.0}, 'interval': .01, 'created': 100,
+                                    'x_factor': 1., 'y_factor': 1., 'origin_x': 20, 'max_x': 2340,
+                                    'origin_y': 1620, 'min_y': 20, 'transport': 'le', 'hits': 1, 'misses': 37}))
+        path.chmod(0o600)
+        state, upright = self.setup._state(), SimpleNamespace(width=1640, height=2360)
+        with self.assertLogs('airtap.charger.phone_setup', 'WARNING') as said:
+            for _ in range(3):  # the status check asks every few seconds
+                self.assertFalse(self.setup._measurement(state, upright))
+        self.assertEqual(len(said.output), 1)
+        self.assertIn('is for a 2360x1640 screen and the screen is 1640x2360: measuring again '
+                      '(verified moves 1, pointer not found 37)', said.output[0])
+
+    def test_setup_and_the_pointer_agree_on_when_a_measurement_is_proven(self):
+        from airtap.hardware.ios_agent.pointer import Calibration, TRUST_HITS, TRUST_RATIO
+        from airtap.charger.phone_setup import PROVEN_HITS, PROVEN_RATIO, calibration_proven
+        self.assertEqual((PROVEN_HITS, PROVEN_RATIO), (TRUST_HITS, TRUST_RATIO))
+        for hits in range(0, 12):
+            for misses in range(0, 6):
+                calibration = Calibration.default()
+                calibration.measured, calibration.hits, calibration.misses = True, hits, misses
+                self.assertEqual(calibration_proven({'hits': hits, 'misses': misses}), calibration.trusted(), (hits, misses))
+
     def test_complete_requires_correct_peer_and_fresh_capture_before_calibration(self):
         self.bind()
         for connected, peer, frame_ready in ((False, ADDRESS, True), (True, '11:22:33:44:55:66', True), (True, ADDRESS, False)):

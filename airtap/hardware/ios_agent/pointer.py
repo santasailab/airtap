@@ -96,6 +96,13 @@ WIDE_WINDOW = 180  # second, wider search for the disc if it is not near the exp
 GAIN_EMA = 0.1  # how fast the coarse gain follows measured travel (0 = never learn); single landings are noisy
 GAIN_SAVE_INTERVAL = 30.0  # seconds between writes of a learned calibration
 PROBE_INTERVAL = 20.0  # s: after an orientation check, do not repeat it for failed verifications this long
+# A calibration is trusted once verified moves have found the pointer where it put it TRUST_HITS times, and
+# TRUST_RATIO times for each move that did not find it. Only a trusted one is kept when a job begins with the
+# screen turned the other way (phone_setup.calibration_proven is the same rule): one measured on an iPad at night
+# passed its own checks and then placed the pointer for one tap in 36. The counts are halved past SCORE_WINDOW, so
+# they say how the calibration does lately.
+TRUST_HITS, TRUST_RATIO, SCORE_WINDOW = 5, 3, 200
+SCORE_SAVE_INTERVAL = 300.0  # seconds between writes of the counts when they do not change whether it is trusted
 NO_POINTER_NOTE = ("no pointer is visible on the screen at all: AssistiveTouch is probably switched off on the iPhone "
                    "(Settings > Accessibility > Touch > AssistiveTouch). Taps and swipes cannot work until a human "
                    "turns it on; the keyboard still works.")
@@ -166,6 +173,12 @@ class Calibration:
     device: str = ""  # USB serial of the phone this was measured on
     measured: bool = False  # Only an explicitly measured calibration may enable input.
     transport: str = TRANSPORT  # written with every save
+    hits: int = 0  # verified moves that found the pointer where this calibration put it
+    misses: int = 0  # verified moves that did not find it (not counted when no pointer is on screen at all)
+
+    def trusted(self) -> bool:
+        """Has placed the pointer often enough to be kept when the screen turns (TRUST_HITS, TRUST_RATIO)."""
+        return self.measured and self.hits >= TRUST_HITS and self.hits >= TRUST_RATIO * self.misses
 
     def save(self, path: str = CAL_FILE) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -241,6 +254,7 @@ class Pointer:
         self._unverified = 0  # consecutive moves whose pointer could not be found (2 -> re-measure the gains)
         self.rot = 0  # how far the phone's pointer axes are turned from the picture (0/90/180/270)
         self._probed_at = 0.0  # when the orientation was last checked
+        self._frame_was: tuple | None = None  # size of the picture the last verified move was planned on
 
     @property
     def cal(self) -> Calibration:
@@ -266,7 +280,7 @@ class Pointer:
             log.warning("a different phone is attached (%s -> %s): loading its calibration", self._phone, phone)
         self._phone, self._cal_file = phone, cal_path(phone)
         self.pos, self.pos_time, self.rot, self._probed_at = None, 0.0, 0, 0.0
-        self._servo_first, self._fast_failed = False, 0
+        self._servo_first, self._fast_failed, self._frame_was = False, 0, None
         try:
             self._cal = Calibration.load(self._cal_file)
             log.info("pointer calibration for phone %s loaded (%dx%d)", phone, self._cal.width, self._cal.height)
@@ -489,6 +503,7 @@ class Pointer:
         anywhere on the screen, correct, repeat. A phone that needs it twice in a row uses it from the start.
         """
         first_use = await self.ensure_calibrated()
+        self._note_frame()
         if not verify or not _retry:
             return await self._move_fast(x, y, verify, _retry)
         if self._servo_first:
@@ -507,7 +522,53 @@ class Pointer:
                 self._fast_failed = 0
         if first_use:
             res.notes.insert(0, first_use)
+        self._score(res)
         return res
+
+    def _note_frame(self) -> None:
+        """The picture changed size since the last verified move: the screen was turned (or mirrors at another
+        resolution). The remembered position is in the old picture's pixels, so the next move homes first, and the
+        check of the pointer's axes may run at once."""
+        fr = latest_frame()
+        size = (fr.width, fr.height)
+        if self._frame_was is not None and size != self._frame_was:
+            log.info("the screen is now %dx%d (was %dx%d): the pointer is homed again before its next move",
+                     *size, *self._frame_was)
+            self._set_pos(self.pos, verified=False)
+            self._probed_at = 0.0
+        self._frame_was = size
+
+    def _score(self, res: PointerResult) -> None:
+        """Count a verified move for or against the calibration, and say when the pointer was not found.
+
+        The counts are saved with the calibration: at once when they change whether it is trusted, otherwise
+        every SCORE_SAVE_INTERVAL at most."""
+        found = res.confirmed and res.measured is not None
+        cal, fr = self.cal, latest_frame()
+        if not found:
+            log.info("pointer not found where the move ended: screen %dx%d, calibration measured on %dx%d, axes "
+                     "turned %d, verified moves %d, not found %d: %s", fr.width, fr.height, cal.width, cal.height,
+                     self.rot, cal.hits, cal.misses, "; ".join(res.notes).replace("'", ""))
+        if NO_POINTER_NOTE in res.notes:
+            return  # no pointer on the screen at all: no calibration answers for that
+        was = cal.trusted()
+        if found:
+            cal.hits += 1
+        else:
+            cal.misses += 1
+        if cal.hits + cal.misses > SCORE_WINDOW:
+            cal.hits, cal.misses = cal.hits // 2, cal.misses // 2
+        if cal.trusted() != was:
+            log.warning("pointer calibration %s: verified moves %d, not found %d",
+                        "is trusted and is kept when the screen turns" if not was else "is no longer trusted",
+                        cal.hits, cal.misses)
+        if cal.trusted() != was or time.time() - self._last_save > SCORE_SAVE_INTERVAL:
+            try:
+                cal.save(self._cal_file)
+                self._cal_mtime = self._file_mtime()
+                self._last_save = time.time()
+            except OSError as e:
+                log.warning("could not save calibration: %s", e)
 
     def _find_pointer(self, ref, ref_pos: tuple, cur, expected: tuple, radius: float) -> tuple | None:
         """The pointer's position in frame `cur`, given a frame `ref` in which it was at ref_pos.
